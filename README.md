@@ -15,7 +15,7 @@ Conductor-style workspaces for [Rex](https://www.superlogical.com/rex/docs). Eac
 You need macOS, Rex, `git`, `jq`, `perl` and `lsof`. `gh` (for PR labels) and `claude` are optional but expected.
 
 ```sh
-git clone <this repo> ~/src/rex-ws
+git clone https://github.com/vercel-internal-playground/rex-ws ~/src/rex-ws
 cd ~/src/rex-ws
 ./install.sh                # add --guard-close to also protect cmd+w (see below)
 rex-ws repo add ~/src/my-repo
