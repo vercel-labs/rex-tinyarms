@@ -1,0 +1,87 @@
+# rex-ws
+
+Conductor-style workspaces for [Rex](https://www.superlogical.com/rex/docs). Each task gets its own git worktree and branch, opened as a Rex tab running Claude Code. Tabs are grouped by repo in the sidebar and labeled with their PR's state.
+
+```
+▾ api
+    oncall · PR#12 open
+    fix-auth
+▾ front
+    nav-redesign · PR#88 draft
+```
+
+## Install
+
+You need macOS, Rex, `git`, `jq`, `perl` and `lsof`. `gh` (for PR labels) and `claude` are optional but expected.
+
+```sh
+git clone <this repo> ~/src/rex-ws
+cd ~/src/rex-ws
+./install.sh                # add --guard-close to also protect cmd+w (see below)
+rex-ws repo add ~/src/my-repo
+```
+
+`install.sh` links `rex-ws` into `~/.local/bin` and `rex-ws.lua` into your Rex config folder. It then adds one line to `init.lua` (backing it up first) and reloads Rex. It's safe to run again, and running it again is how you update after a `git pull`.
+
+## Use
+
+| Palette action | Key | CLI |
+| --- | --- | --- |
+| New Workspace | ctrl+cmd+n | `rex-ws new [REPO] [NAME]` |
+| Go to New Workspace | ctrl+cmd+j | |
+| Archive Workspace | ctrl+cmd+a | `rex-ws archive [NAME] [--yes]` |
+| Restore Workspace | ctrl+cmd+r | `rex-ws restore [NAME]` |
+| Add Repo to Workspaces | | `rex-ws repo add PATH...` |
+
+`rex-ws list` shows your workspaces. `rex-ws repo ls` and `rex-ws repo rm` manage which repos New Workspace offers. You can also type a folder path straight into its picker.
+
+- **New** fetches the base branch from origin and creates a branch on the latest commit. It checks the branch out to `~/rex-workspaces/<repo>/<name>` and opens it as a tab in the repo's session, running `claude`. Each repo keeps one ready checkout in `~/rex-workspaces/.spares/`, so New only has to rewrite the files that changed. That's about 4 seconds instead of 13 on a 69,000-file repo, at the cost of one extra checkout on disk per repo.
+- **Go to New Workspace** jumps to the tab you last created or restored. Rex can't switch tabs from a script without Remote Control, so this is one key press instead of automatic.
+- **Archive** warns about uncommitted or unpushed work. If you confirm, it saves uncommitted changes as a WIP commit, removes the folder, keeps the branch and closes the tab.
+- **Restore** recreates the folder at the same path and resumes the exact Claude conversation that was running there.
+
+Agent status (working, waiting, done) comes from Rex itself: Claude Code reports it, and Rex shows it in tabs, the Activity sidebar and notifications.
+
+## Closing tabs
+
+With `--guard-close`, cmd+w and alt+cmd+w refuse to close a workspace tab that has uncommitted or unpushed work, and open the Archive prompt instead. This replaces Rex's own bindings for those two keys.
+
+Tabs closed any other way, like the close button, Close Session or Claude exiting, are handled afterwards. rex-ws deletes the folder only if all of these hold:
+
+1. Rex reports the tab gone twice, 5 seconds apart.
+2. No process on the machine has its working directory inside the folder.
+3. git shows no uncommitted changes and no unpushed commits.
+
+If any check fails or can't run, the folder is kept and the workspace is marked "closed", ready for Restore. Every decision goes to `~/rex-workspaces/.rex-ws/reconcile.log`.
+
+## Options
+
+`install.sh` writes `require("rex-ws").setup{ ... }` into `init.lua`. Edit it to change:
+
+| Option | Default | |
+| --- | --- | --- |
+| `bin` | `~/.local/bin/rex-ws` | Path to the CLI |
+| `home` | `$REX_WS_HOME` or `~/rex-workspaces` | Where workspaces live |
+| `keys` | `true` | `false` for no shortcuts, or a table such as `{ new = "ctrl+cmd+n", jump = false }` |
+| `guard_close` | `false` | Protect cmd+w and alt+cmd+w, as above |
+| `background` | `true` | `false` turns off PR labels and closed-tab handling |
+
+Environment variables for the CLI: `REX_WS_HOME`, and `REX_WS_AGENT` (default `claude`) for the command a new workspace starts.
+
+## Uninstall
+
+```sh
+./uninstall.sh
+```
+
+This stops the background processes, removes the `init.lua` line and the links, and leaves your workspaces and branches alone.
+
+## Limits
+
+- Only macOS.
+- Rex can't intercept a tab's close button, so those closes are handled after the fact, as described above.
+- `rex config check` runs `init.lua`, which starts rex-ws's background processes if they aren't already running.
+
+## Test
+
+`zsh tests/e2e.zsh` drives every prompt in real Rex terminals, using throwaway repos with a local origin. It also simulates failures to check that nothing is deleted on doubt. It touches nothing outside a temp folder.

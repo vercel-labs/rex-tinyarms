@@ -1,0 +1,819 @@
+#!/bin/zsh
+# rex-ws: Conductor-style git worktree workspaces for Rex.
+#
+#   rex-ws new [REPO] [NAME]         create a worktree off the latest origin default branch and open it in Rex
+#   rex-ws archive [NAME] [--yes]    WIP-commit unsaved work, remove the worktree (keeping the branch), close the session
+#   rex-ws restore [NAME]            recreate the worktree and resume Claude's conversation
+#   rex-ws list                      list workspaces (active, closed with unsaved work, or archived)
+#   rex-ws repo add PATH...          add repos (folder paths) to the New Workspace picker
+#   rex-ws repo rm NAME|PATH         remove a repo from the picker
+#   rex-ws repo ls                   list the picker's repos
+#   rex-ws refresh                   update tab labels with PR number and state once
+#   rex-ws spare REPO                build REPO's ready checkout if it's missing
+#   rex-ws watch                     keep refreshing labels in the background (one instance)
+#   rex-ws ui new|archive|restore|add-repo   interactive wrapper used by the Rex palette popups
+#
+# Settings (environment):
+#   REX_WS_HOME   where worktrees live (default ~/rex-workspaces)
+#   REX_WS_AGENT  command started in a new workspace (default claude)
+
+SELF=${0:A}
+emulate -L zsh
+setopt err_return pipe_fail no_unset typeset_silent
+
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+WS_HOME=${REX_WS_HOME:-$HOME/rex-workspaces}
+STATE_DIR=$WS_HOME/.rex-ws
+REPOS_FILE=$STATE_DIR/repos  # one repo folder per line
+AGENT=${REX_WS_AGENT:-claude}
+REFRESH_SECONDS=${REX_WS_REFRESH_SECONDS:-60}
+
+mkdir -p "$STATE_DIR"
+
+# Tests point these at failing stubs to check that errors never delete anything.
+rex() { command ${REX_WS_REX:-rex} "$@" }
+
+die() { print -u2 -- "rex-ws: $*"; return 1 }
+info() { print -- "$*" }
+
+# ---------- state ----------
+# One JSON file per workspace: $STATE_DIR/<repo>--<name>.json
+
+state_file() { print -- "$STATE_DIR/${1:t}--$2.json" }
+
+state_write() { # file json
+  local tmp="$1.tmp.$$"
+  print -r -- "$2" > "$tmp" && mv "$tmp" "$1"
+}
+
+state_all() { # prints every state file
+  local f
+  for f in "$STATE_DIR"/*.json(N); do print -- "$f"; done
+}
+
+# Find a workspace state file by name, session id, or directory.
+find_ws() { # [name]
+  local want=${1:-} f
+  if [[ -n $want ]]; then
+    local -a hits=()
+    for f in $(state_all); do
+      [[ $(jq -r .name "$f") == "$want" ]] && hits+=$f
+    done
+    (( ${#hits} == 1 )) && { print -- $hits[1]; return 0 }
+    (( ${#hits} > 1 )) && die "more than one workspace is named '$want': ${(j:, :)${hits:t:r}}"
+    die "no workspace named '$want'"
+    return 1
+  fi
+  if [[ -n ${WS_WINDOW:-} ]]; then
+    for f in $(state_all); do
+      [[ $(jq -r .window_id "$f") == "$WS_WINDOW" && $(jq -r .status "$f") == active ]] && { print -- $f; return 0 }
+    done
+  fi
+  local dir=${WS_CWD:-$PWD}
+  for f in $(state_all); do
+    local p=$(jq -r .path "$f")
+    [[ $dir == $p || $dir == $p/* ]] && { print -- $f; return 0 }
+  done
+  die "not inside a workspace; pass its name (see 'rex-ws list')"
+}
+
+# ---------- repos ----------
+
+list_repos() { # registered repos that still exist
+  [[ -f $REPOS_FILE ]] || return 0
+  local d
+  while IFS= read -r d; do
+    [[ -n $d && -d $d ]] && print -- "$d"
+  done < "$REPOS_FILE"
+}
+
+expand_path() { # "~/x" or "./x" -> absolute path
+  local p=${1/#\~/$HOME}
+  print -- ${p:A}
+}
+
+add_repo() { # folder -> prints the repo's main checkout
+  local dir; dir=$(expand_path "$1")
+  [[ -d $dir ]] || die "$1 isn't a folder"
+  local repo; repo=$(repo_of "$dir") || die "$1 isn't inside a git repo"
+  git -C "$repo" remote get-url origin >/dev/null 2>&1 || print -u2 -- "rex-ws: warning: ${repo:t} has no 'origin' remote, so New Workspace can't fetch it"
+  if ! list_repos | grep -qxF -- "$repo"; then
+    print -r -- "$repo" >> "$REPOS_FILE"
+    print -u2 -- "Added ${repo/#$HOME/~} to the picker."
+    start_spare "$repo"
+  fi
+  print -- "$repo"
+}
+
+cmd_repo() {
+  local sub=${1:-ls}; shift || true
+  case $sub in
+    add)
+      (( $# )) || die "usage: rex-ws repo add PATH..."
+      local p; for p in "$@"; do add_repo "$p" >/dev/null; done ;;
+    rm|remove)
+      (( $# == 1 )) || die "usage: rex-ws repo rm NAME|PATH"
+      local target=$1 r keep=() found=0
+      [[ $target == */* || $target == \~* ]] && target=$(expand_path "$target")
+      for r in ${(f)"$(list_repos)"}; do
+        if [[ $r == $target || ${r:t} == $target ]]; then found=1; remove_spare "$r"; else keep+=$r; fi
+      done
+      (( found )) || die "'$1' isn't in the picker (see 'rex-ws repo ls')"
+      print -l -- $keep > "$REPOS_FILE.tmp.$$" && mv "$REPOS_FILE.tmp.$$" "$REPOS_FILE"
+      info "Removed $1 from the picker." ;;
+    ls|list)
+      local r; for r in ${(f)"$(list_repos)"}; do printf '%-32s %s\n' "${r:t}" "${r/#$HOME/~}"; done ;;
+    *) die "unknown repo command '$sub' (add, rm, ls)" ;;
+  esac
+}
+
+# The main checkout of the repo containing dir, if any.
+repo_of() { # dir
+  local common
+  common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  print -- "${common:h}"
+}
+
+default_branch() { # repo
+  local ref
+  ref=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) && { print -- "${ref#origin/}"; return 0 }
+  git -C "$1" remote set-head origin --auto >/dev/null 2>&1 || true
+  ref=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) && { print -- "${ref#origin/}"; return 0 }
+  git -C "$1" show-ref --verify --quiet refs/remotes/origin/main && { print main; return 0 }
+  git -C "$1" show-ref --verify --quiet refs/remotes/origin/master && { print master; return 0 }
+  die "can't tell the default branch of ${1:t}"
+}
+
+is_path() { [[ $1 == /* || $1 == \~* || $1 == .* ]] }
+
+# Fetch only the base branch. Retry, because another tool fetching the same
+# repo at the same moment makes git fail with "cannot lock ref".
+fetch_base() { # repo base
+  local try err
+  for try in 1 2 3; do
+    err=$(git -C "$1" fetch --quiet origin "+refs/heads/${2}:refs/remotes/origin/${2}" 2>&1) && return 0
+    sleep $try
+  done
+  print -u2 -- "$err"
+  die "git fetch of origin/$2 failed"
+}
+
+# ---------- spares ----------
+# A fresh checkout of a big repo is slow (about 11s for 69k files). So each
+# repo keeps one ready checkout, a "spare": a detached worktree at
+# $WS_HOME/.spares/<repo>. New moves the spare into place and switches it to a
+# new branch on the latest origin/<base>, so git only rewrites the files that
+# changed since the spare was made. A replacement spare is built in the
+# background.
+
+SPARES=$WS_HOME/.spares
+
+spare_path() { print -- "$SPARES/${1:t}" }
+
+spare_ready() { # repo
+  local sp=$(spare_path "$1")
+  [[ -f $sp/.git && ! -e $sp.building ]] && git -C "$sp" rev-parse --quiet --verify HEAD >/dev/null 2>&1
+}
+
+# Build the spare if it's missing. Safe to call from several places at once.
+cmd_spare() { # repo
+  local repo=$1 sp=$(spare_path "$1")
+  [[ -d $repo ]] || return 0
+  spare_ready "$repo" && return 0
+  mkdir -p "$SPARES"
+  mkdir "$sp.building" 2>/dev/null || return 0   # someone else is building it
+  {
+    git -C "$repo" worktree prune
+    [[ -e $sp ]] && git -C "$repo" worktree remove --force "$sp" >/dev/null 2>&1
+    local base; base=$(default_branch "$repo") &&
+      git -C "$repo" -c checkout.workers=0 worktree add --quiet --detach "$sp" "origin/$base"
+  } always {
+    rmdir "$sp.building" 2>/dev/null
+  }
+}
+
+# Run a command in its own session, so closing the popup (which can kill the
+# popup's whole process group) doesn't take it down.
+detach() {
+  nohup perl -MPOSIX=setsid -e 'setsid(); exec @ARGV or exit 127' -- "$@" >/dev/null 2>&1 </dev/null &!
+}
+
+start_spare() { # repo: build the spare in the background, surviving the popup closing
+  detach "$SELF" spare "$1"
+}
+
+remove_spare() { # repo
+  local sp=$(spare_path "$1")
+  [[ -e $sp ]] && git -C "$1" worktree remove --force "$sp" >/dev/null 2>&1
+  git -C "$1" worktree prune 2>/dev/null
+  return 0
+}
+
+checkout_workspace() { # repo base name dir
+  local repo=$1 base=$2 name=$3 dir=$4 sp=$(spare_path "$1")
+  mkdir -p "${dir:h}"
+  if spare_ready "$repo" && git -C "$repo" worktree move "$sp" "$dir" 2>/dev/null; then
+    info "Switching the ready checkout to origin/$base…"
+    if git -C "$dir" -c checkout.workers=0 switch --quiet --no-track -c "$name" "origin/$base"; then
+      return 0
+    fi
+    print -u2 -- "rex-ws: the ready checkout couldn't switch; making a fresh one"
+    git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1
+    git -C "$repo" branch -D "$name" >/dev/null 2>&1
+  fi
+  info "Checking out a fresh copy (no ready checkout yet)…"
+  git -C "$repo" -c checkout.workers=0 worktree add --quiet --no-track -b "$name" "$dir" "origin/$base" || die "git worktree add failed"
+}
+
+restore_checkout() { # repo branch dir
+  local repo=$1 branch=$2 dir=$3 sp=$(spare_path "$1")
+  if spare_ready "$repo" && git -C "$repo" worktree move "$sp" "$dir" 2>/dev/null; then
+    info "Switching the ready checkout to $branch…"
+    git -C "$dir" -c checkout.workers=0 switch --quiet "$branch" && return 0
+    print -u2 -- "rex-ws: the ready checkout couldn't switch; making a fresh one"
+    git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1
+  fi
+  git -C "$repo" -c checkout.workers=0 worktree add --quiet "$dir" "$branch" || die "git worktree add failed"
+}
+
+pick_repo() { # prints a repo path
+  local -a repos=( ${(f)"$(list_repos)"} )
+  local here choice
+  if here=$(repo_of "${WS_CWD:-$PWD}" 2>/dev/null) && (( ${repos[(Ie)$here]} )); then
+    repos=( "$here" ${repos:#$here} )
+  fi
+  if (( ! ${#repos} )); then
+    print -u2 -- "No repos in the picker yet."
+    print -n -u2 -- "Folder path of a repo to add: "
+    read -r choice
+    [[ -n $choice ]] || die "no repo chosen"
+    add_repo "$choice"; return
+  fi
+  local -a shown=( $repos ) filtered
+  local i r
+  while true; do
+    i=1
+    for r in $shown; do
+      printf '  %2d  %-32s %s\n' $i "${r:t}" "${${r:h}/#$HOME/~}" >&2
+      (( i++ ))
+    done
+    print -n -u2 -- "Repo (number, filter, or a folder path to add; Enter = ${shown[1]:t}): "
+    read -r choice
+    if [[ -z $choice ]]; then print -- $shown[1]; return 0; fi
+    if is_path "$choice"; then add_repo "$choice"; return; fi
+    if [[ $choice == <-> ]] && (( choice >= 1 && choice <= ${#shown} )); then print -- $shown[$choice]; return 0; fi
+    filtered=(); for r in $repos; do [[ ${r:t:l} == *${choice:l}* ]] && filtered+=$r; done
+    if (( ${#filtered} == 1 )); then print -- $filtered[1]; return 0; fi
+    if (( ${#filtered} == 0 )); then print -u2 "  nothing matches '$choice'"; shown=( $repos ); else shown=( $filtered ); fi
+  done
+}
+
+cmd_add_repo_ui() { # prompt for a folder, defaulting to the focused pane's repo
+  local here="" choice
+  here=$(repo_of "${WS_CWD:-$PWD}" 2>/dev/null) || here=""
+  if [[ -n $here ]]; then
+    print -n -- "Folder path of a repo to add (Enter = ${here/#$HOME/~}): "
+  else
+    print -n -- "Folder path of a repo to add: "
+  fi
+  read -r choice
+  [[ -z $choice ]] && choice=$here
+  [[ -n $choice ]] || die "no folder given"
+  add_repo "$choice" >/dev/null
+  print -- "\nRepos in the picker:"; cmd_repo ls
+}
+
+slugify() {
+  local s=${1:l}
+  s=${s//[^a-z0-9._\/-]/-}
+  s=${s//--##/-}
+  s=${s##-##}; s=${s%%-##}
+  print -- $s
+}
+
+# ---------- rex ----------
+
+# Each repo has one Rex session, labeled with the repo's name. Each workspace
+# is a tab (window) in it. $STATE_DIR/sessions/<repo> holds the session id.
+
+repo_session() { # repo -> live session id, or nothing
+  local f=$STATE_DIR/sessions/${1:t} sid
+  [[ -f $f ]] || return 0
+  sid=$(<$f)
+  session_exists "$sid" && print -- "$sid"
+  return 0
+}
+
+set_repo_session() { # repo session_id
+  mkdir -p "$STATE_DIR/sessions"
+  print -- "$2" > "$STATE_DIR/sessions/${1:t}"
+}
+
+# Open a workspace tab in its repo's session; prints "session_id window_id".
+open_workspace() { # repo name path command...
+  local repo=$1 name=$2 dir=$3; shift 3
+  local sid json wid
+  sid=$(repo_session "$repo")
+  if [[ -n $sid ]]; then
+    json=$(rex window new -s "$sid" "$name" -c "$dir" --json -- "$@") || return 1
+    wid=$(jq -r .window_id <<<"$json")
+  else
+    json=$(rex new "${repo:t}" --window "$name" -c "$dir" --json -- "$@") || return 1
+    sid=$(jq -r .session_id <<<"$json")
+    wid=$(jq -r '.initial_windows[0].window_id' <<<"$json")
+    set_repo_session "$repo" "$sid"
+  fi
+  print -- "$sid $wid"
+}
+
+windows_of() { # session_id -> window ids
+  rex window ls -s "$1" --json 2>/dev/null | jq -r '.windows[]?.window_id'
+}
+
+# Close a workspace's tab, and its repo session once no tabs are left.
+close_workspace() { # session_id window_id
+  [[ -n $1 && $1 != null ]] && session_exists "$1" || return 0
+  if [[ -n $2 && $2 != null ]] && windows_of "$1" | grep -qxF -- "$2"; then
+    local -a rest=( ${(f)"$(windows_of "$1" | grep -vxF -- "$2")"} )
+    if (( ${#rest} )); then
+      rex window close -s "$1" "$2" >/dev/null 2>&1 || true
+      return 0
+    fi
+  fi
+  rex kill "$1" >/dev/null 2>&1 || true
+}
+
+# Switch the app to the new tab. Inside a palette popup, hand the tab to the
+# waiting palette action (see workspaces.lua), which may switch the app without
+# Remote Control. Otherwise try directly, which needs Remote Control.
+select_session() { # session_id window_id name
+  if [[ -n ${WS_RESULT:-} ]]; then
+    jq -n --arg sid "$1" --arg wid "$2" '{session_id:$sid, window_id:$wid}' > "$WS_RESULT.tmp" && mv "$WS_RESULT.tmp" "$WS_RESULT"
+    info "Press ctrl+cmd+j to go to '$3'."
+    return 0
+  fi
+  rex do session.select session_id="$1" window_id="$2" >/dev/null 2>&1 ||
+    info "Opened '$3' in the Rex sidebar."
+}
+
+# ---------- agent conversations ----------
+# Claude Code keeps each conversation as ~/.claude/projects/<folder>/<id>.jsonl,
+# where <folder> is the workspace path with "/" and "." turned into "-".
+
+CLAUDE_PROJECTS=${REX_WS_CLAUDE_PROJECTS:-$HOME/.claude/projects}
+
+agent_is_claude() {
+  local -a words=( ${(z)AGENT} )
+  [[ ${words[1]:t} == claude ]]
+}
+
+# The id of the newest conversation in dir, or nothing.
+latest_conversation() { # dir
+  local proj=$CLAUDE_PROJECTS/${1//[\/.]/-}
+  local -a files=( $proj/*.jsonl(N.om) )
+  (( ${#files} )) && print -- ${files[1]:t:r}
+  return 0
+}
+
+# Remember which conversation was running, so Restore resumes that one.
+record_conversation() { # statefile
+  agent_is_claude || return 0
+  local id=$(latest_conversation "$(jq -r .path "$1")")
+  [[ -n $id ]] && state_write "$1" "$(jq --arg id "$id" '.conversation_id=$id' "$1")"
+  return 0
+}
+
+# The command that brings the agent back: the recorded conversation, else the
+# folder's latest one, else a fresh agent.
+resume_command() { # statefile
+  local dir=$(jq -r .path "$1") id=$(jq -r '.conversation_id // empty' "$1")
+  if ! agent_is_claude; then print -r -- "$AGENT"; return; fi
+  local proj=$CLAUDE_PROJECTS/${dir//[\/.]/-}
+  if [[ -n $id && -f $proj/$id.jsonl ]]; then print -r -- "$AGENT --resume $id"
+  elif [[ -n $(latest_conversation "$dir") ]]; then print -r -- "$AGENT --continue"
+  else print -r -- "$AGENT"; fi
+}
+
+# ---------- closed tabs ----------
+# A workspace tab closed outside Archive (the tab's close button, Close Session,
+# Claude exiting) is archived if it has no unsaved work, and otherwise marked
+# "closed" so Restore can reopen it as it was. Runs on Rex's close events and
+# on every watcher round.
+
+window_alive() { # session window
+  windows_of "$1" | grep -qxF -- "$2"
+}
+
+cmd_reconcile() {
+  local lock=$STATE_DIR/reconcile.lock again=$STATE_DIR/reconcile.again
+  if ! mkdir "$lock" 2>/dev/null; then
+    # Another run is going; ask it to go once more, unless the lock is stale.
+    if [[ -n $(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null) ]]; then rmdir "$lock" 2>/dev/null; else touch "$again"; return 0; fi
+    mkdir "$lock" 2>/dev/null || return 0
+  fi
+  {
+    while true; do
+      rm -f "$again"
+      reconcile_once
+      [[ -e $again ]] || break
+    done
+  } always {
+    rmdir "$lock" 2>/dev/null
+  }
+}
+
+# Whether a workspace tab is "open", "gone", or "unknown". It's "gone" only
+# when Rex answered and the answer shows no such tab. Any failure is "unknown".
+tab_state() { # session window
+  local sessions windows
+  sessions=$(rex ls --json 2>/dev/null) || { print unknown; return }
+  jq -e '.sessions | type == "array"' <<<"$sessions" >/dev/null 2>&1 || { print unknown; return }
+  if ! jq -e --arg id "$1" '.sessions[] | select(.session_id == $id)' <<<"$sessions" >/dev/null; then
+    print gone; return
+  fi
+  windows=$(rex window ls -s "$1" --json 2>/dev/null) || { print unknown; return }
+  jq -e '.windows | type == "array"' <<<"$windows" >/dev/null 2>&1 || { print unknown; return }
+  if jq -e --arg id "$2" '.windows[] | select(.window_id == $id)' <<<"$windows" >/dev/null; then print open; else print gone; fi
+}
+
+# Whether any process on the machine has its working directory in dir:
+# "busy", "idle", or "unknown" if lsof fails.
+dir_use() { # dir
+  local out
+  out=$(lsof -a -d cwd -Fn 2>/dev/null)
+  [[ -n $out ]] || { print unknown; return }
+  local real=${1:A} p
+  for p in ${(f)"$(print -r -- "$out" | sed -n 's/^n//p')"}; do
+    [[ $p == "$1" || $p == "$1"/* || $p == "$real" || $p == "$real"/* ]] && { print busy; return }
+  done
+  print idle
+}
+
+# Whether dir has work that deleting it would lose: "clean", "unsaved", or
+# "unknown" when git fails. Uncommitted changes and unpushed commits count.
+dir_saved() { # dir statefile
+  local g=${REX_WS_GIT:-git} dirty ahead
+  dirty=$(command $g -C "$1" status --porcelain 2>/dev/null) || { print unknown; return }
+  [[ -n $dirty ]] && { print unsaved; return }
+  if command $g -C "$1" rev-parse --quiet --verify '@{u}' >/dev/null 2>&1; then
+    ahead=$(command $g -C "$1" rev-list --count '@{u}..HEAD' 2>/dev/null) || { print unknown; return }
+  else
+    ahead=$(command $g -C "$1" rev-list --count "origin/$(jq -r .base "$2")..HEAD" 2>/dev/null) || { print unknown; return }
+  fi
+  [[ $ahead == <-> ]] || { print unknown; return }
+  (( ahead == 0 )) && print clean || print unsaved
+}
+
+log_decision() { print -r -- "$(date -u +%FT%TZ) $*" >> "$STATE_DIR/reconcile.log" }
+
+reconcile_once() {
+  local f
+  local -a candidates=()
+  for f in $(state_all); do
+    [[ $(jq -r .status "$f") == active ]] || continue
+    local wid=$(jq -r '.window_id // empty' "$f")
+    [[ -n $wid ]] || continue
+    [[ $(tab_state "$(jq -r .session_id "$f")" "$wid") == gone ]] && candidates+=$f
+  done
+  (( ${#candidates} )) || return 0
+  # Ask again a little later: one answer isn't enough to delete anything.
+  sleep ${REX_WS_CONFIRM_SECONDS:-5}
+  for f in $candidates; do
+    [[ $(jq -r .status "$f") == active ]] || continue   # archived or restored meanwhile
+    local sid=$(jq -r .session_id "$f") wid=$(jq -r '.window_id // empty' "$f")
+    local name=$(jq -r .name "$f") dir=$(jq -r .path "$f") repo=$(jq -r .repo "$f")
+    local tab=$(tab_state "$sid" "$wid")
+    if [[ $tab != gone ]]; then log_decision "$name: tab $tab on recheck, left alone"; continue; fi
+    record_conversation "$f"
+    local now=$(date -u +%FT%TZ) use=idle saved=clean
+    if [[ -d $dir ]]; then use=$(dir_use "$dir"); saved=$(dir_saved "$dir" "$f"); fi
+    if [[ -d $dir && ( $use != idle || $saved != clean ) ]]; then
+      state_write "$f" "$(jq --arg now "$now" '.status="closed" | .archived_at=$now | .session_id=null | .window_id=null' "$f")"
+      log_decision "$name: tab closed; folder kept (in use: $use, saved: $saved)"
+      print -- "closed $name (folder kept)"
+    else
+      [[ -d $dir ]] && git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1
+      git -C "$repo" worktree prune 2>/dev/null
+      state_write "$f" "$(jq --arg now "$now" '.status="archived" | .archived_at=$now | .session_id=null | .window_id=null' "$f")"
+      log_decision "$name: tab closed, folder idle and clean; archived"
+      print -- "archived $name"
+    fi
+  done
+  # A repo session left with no tabs is closed too, as Archive does.
+  local sid windows
+  for f in "$STATE_DIR"/sessions/*(N); do
+    sid=$(<$f)
+    windows=$(rex window ls -s "$sid" --json 2>/dev/null) || continue
+    [[ $(jq -r '.windows | length' <<<"$windows" 2>/dev/null) == 0 ]] && rex kill "$sid" >/dev/null 2>&1
+  done
+  return 0
+}
+
+# Exit 3 if closing this tab would lose unsaved workspace work, else 0.
+cmd_check_close() { # window_id
+  local f
+  for f in $(state_all); do
+    [[ $(jq -r .window_id "$f") == "$1" && $(jq -r .status "$f") == active ]] || continue
+    local dir=$(jq -r .path "$f")
+    # Refuse on any doubt: unsaved work, or git couldn't tell.
+    [[ -d $dir && $(dir_saved "$dir" "$f") != clean ]] && { print -- "$(jq -r .name "$f")"; return 3 }
+    return 0
+  done
+  return 0
+}
+
+# Shown instead of closing a tab with unsaved work: the Archive prompt.
+cmd_close_guard() {
+  print -- "This workspace has unsaved work, so its tab wasn't closed.\n"
+  cmd_archive
+}
+
+# Follow Rex's events and reconcile whenever a tab or session closes. One instance.
+cmd_events() {
+  local pidfile=$STATE_DIR/events.pid
+  if [[ -f $pidfile ]] && kill -0 "$(<$pidfile)" 2>/dev/null; then return 0; fi
+  print -- $$ > "$pidfile"
+  local script=$STATE_DIR/events.lua
+  cat > "$script" <<LUA
+local function reconcile()
+  rex.exec.start({ "$SELF", "reconcile" }, { detach = true, stdout = false, stderr = false })
+end
+rex.on("window_closed", reconcile)
+rex.on("session_destroyed", reconcile)
+LUA
+  rex do "$script" --all
+}
+
+# Wait for a popup to hand over its new tab, print it, and remove the file.
+cmd_await() { # file
+  local f=$1
+  find "${f:h}" -name '*.json' -mtime +1 -delete 2>/dev/null  # handoffs nobody waited for
+  while [[ ! -f $f ]]; do sleep 0.2; done
+  cat -- "$f"; rm -f -- "$f"
+}
+
+session_exists() { # session_id
+  rex ls --json 2>/dev/null | jq -e --arg id "$1" '.sessions[]? | select(.session_id == $id)' >/dev/null
+}
+
+# ---------- commands ----------
+
+cmd_new() {
+  local repo=${1:-} name=${2:-}
+  if [[ -z $repo ]]; then
+    repo=$(pick_repo) || return 1
+  elif is_path "$repo" || [[ -d $repo ]]; then
+    repo=$(add_repo "$repo") || return 1
+  else
+    local r found=""; for r in ${(f)"$(list_repos)"}; do [[ ${r:t} == $repo ]] && { found=$r; break }; done
+    [[ -n $found ]] || die "no repo named '$1' in the picker; add it with: rex-ws repo add PATH"
+    repo=$found
+  fi
+  if [[ -z $name ]]; then
+    print -n -- "Workspace name for ${repo:t}: "
+    read -r name
+  fi
+  name=$(slugify "$name")
+  [[ -n $name ]] || die "a name is required"
+  git check-ref-format --branch "$name" >/dev/null 2>&1 || die "'$name' isn't a valid branch name"
+
+  local dir=$WS_HOME/${repo:t}/$name sf=$(state_file "$repo" "$name")
+  [[ -e $dir ]] && die "$dir already exists"
+  [[ -e $sf ]] && die "a workspace named '$name' already exists for ${repo:t} (archived? try 'rex-ws restore $name')"
+  git -C "$repo" show-ref --verify --quiet "refs/heads/$name" && die "branch '$name' already exists in ${repo:t}"
+
+  local base; base=$(default_branch "$repo") || return 1
+  info "Fetching origin/$base for ${repo:t}…"
+  fetch_base "$repo" "$base" || return 1
+
+  mkdir -p "${dir:h}"
+  checkout_workspace "$repo" "$base" "$name" "$dir" || return 1
+  start_spare "$repo"
+
+  local opened sid wid
+  opened=$(open_workspace "$repo" "$name" "$dir" ${(z)AGENT}) || die "couldn't open a Rex tab"
+  sid=${opened% *} wid=${opened#* }
+  state_write "$sf" "$(jq -n --arg name "$name" --arg repo "$repo" --arg path "$dir" --arg base "$base" \
+    --arg sid "$sid" --arg wid "$wid" --arg now "$(date -u +%FT%TZ)" \
+    '{name:$name, repo:$repo, path:$path, branch:$name, base:$base, session_id:$sid, window_id:$wid, status:"active", created_at:$now, archived_at:null}')"
+  info "Created $name from origin/$base at ${dir/#$HOME/~}"
+  select_session "$sid" "$wid" "$name"
+}
+
+unsaved_summary() { # dir: prints what would be lost, empty if nothing
+  local dir=$1 out=""
+  local dirty=$(git -C "$dir" status --porcelain 2>/dev/null)
+  [[ -n $dirty ]] && out+="Uncommitted changes:\n$(print -r -- "$dirty" | head -20 | sed 's/^/    /')\n"
+  local ahead
+  if git -C "$dir" rev-parse --quiet --verify '@{u}' >/dev/null 2>&1; then
+    ahead=$(git -C "$dir" rev-list --count '@{u}..HEAD')
+  else
+    ahead=$(git -C "$dir" rev-list --count "origin/$(jq -r .base "$2")..HEAD" 2>/dev/null || print 0)
+    (( ahead > 0 )) && ahead="$ahead (branch never pushed)"
+  fi
+  [[ $ahead != 0 ]] && out+="Unpushed commits: $ahead\n"
+  print -n -- "$out"
+}
+
+cmd_archive() {
+  local name="" yes=0 a
+  for a in "$@"; do
+    case $a in --yes|-y) yes=1 ;; *) name=$a ;; esac
+  done
+  local sf; sf=$(find_ws "$name") || return 1
+  local ws_name=$(jq -r .name "$sf") dir=$(jq -r .path "$sf") repo=$(jq -r .repo "$sf") sid=$(jq -r .session_id "$sf")
+  [[ $(jq -r .status "$sf") != archived ]] || die "'$ws_name' is already archived"
+
+  if [[ -d $dir ]]; then
+    local unsaved=$(unsaved_summary "$dir" "$sf")
+    if [[ -n $unsaved ]]; then
+      print -- "Archiving '$ws_name' would leave work unsaved:\n"
+      print -- "$unsaved"
+      print -- "Archive anyway? Uncommitted changes go into a WIP commit on '$ws_name'; unpushed commits stay on the branch."
+      if (( ! yes )); then
+        local reply; print -n -- "[y/N] "; read -r reply
+        [[ $reply == [yY]* ]] || { info "Not archived."; return 1 }
+      fi
+      if [[ -n $(git -C "$dir" status --porcelain) ]]; then
+        git -C "$dir" add -A && git -C "$dir" commit --quiet --no-verify -m "WIP: archived by rex-ws" || die "WIP commit failed"
+        info "Saved WIP commit $(git -C "$dir" rev-parse --short HEAD)."
+      fi
+    fi
+    git -C "$repo" worktree remove --force "$dir" || die "git worktree remove failed"
+  fi
+  git -C "$repo" worktree prune
+  local wid=$(jq -r '.window_id // empty' "$sf")
+  record_conversation "$sf"
+  state_write "$sf" "$(jq --arg now "$(date -u +%FT%TZ)" '.status="archived" | .archived_at=$now | .session_id=null | .window_id=null' "$sf")"
+  info "Archived '$ws_name'. Branch '$(jq -r .branch "$sf")' is kept. Restore with: rex-ws restore $ws_name"
+  close_workspace "$sid" "$wid"
+}
+
+pick_archived() {
+  local -a files=() f
+  for f in $(state_all); do [[ $(jq -r .status "$f") == (archived|closed) ]] && files+=$f; done
+  (( ${#files} )) || die "no archived or closed workspaces"
+  files=( ${(f)"$(for f in $files; do print -- "$(jq -r .archived_at "$f") $f"; done | sort -r | cut -d' ' -f2-)"} )
+  local i=1
+  for f in $files; do
+    printf '  %2d  %-28s %-20s %s %s\n' $i "$(jq -r .name "$f")" "$(jq -r '.repo | split("/") | last' "$f")" \
+      "$(jq -r 'if .status == "closed" then "closed with unsaved work" else "archived" end' "$f")" "$(jq -r '.archived_at[0:10]' "$f")" >&2
+    (( i++ ))
+  done
+  local choice; print -n -u2 -- "Restore which (number, Enter = 1)? "; read -r choice
+  [[ -z $choice ]] && choice=1
+  [[ $choice == <-> ]] && (( choice >= 1 && choice <= ${#files} )) || die "no such entry"
+  print -- $files[$choice]
+}
+
+cmd_restore() {
+  local sf
+  if [[ -n ${1:-} ]]; then sf=$(find_ws "$1") || return 1; else sf=$(pick_archived) || return 1; fi
+  local ws_name=$(jq -r .name "$sf") dir=$(jq -r .path "$sf") repo=$(jq -r .repo "$sf") branch=$(jq -r .branch "$sf")
+  local ws_status=$(jq -r .status "$sf")
+  [[ $ws_status == (archived|closed) ]] || die "'$ws_name' is open already"
+  if [[ $ws_status == closed && -d $dir ]]; then
+    : # its worktree is still there, unsaved work and all
+  else
+    git -C "$repo" show-ref --verify --quiet "refs/heads/$branch" || die "branch '$branch' no longer exists in ${repo:t}"
+    [[ -e $dir ]] && die "$dir already exists"
+    mkdir -p "${dir:h}"
+    restore_checkout "$repo" "$branch" "$dir" || return 1
+    start_spare "$repo"
+  fi
+  local sid
+  # Claude keys conversations by folder, and the worktree is back at the same path.
+  local opened wid
+  local agent_cmd=$(resume_command "$sf")
+  opened=$(open_workspace "$repo" "$ws_name" "$dir" ${(z)agent_cmd}) || die "couldn't open a Rex tab"
+  sid=${opened% *} wid=${opened#* }
+  state_write "$sf" "$(jq --arg sid "$sid" --arg wid "$wid" '.status="active" | .archived_at=null | .session_id=$sid | .window_id=$wid' "$sf")"
+  info "Restored '$ws_name' at ${dir/#$HOME/~}"
+  select_session "$sid" "$wid" "$ws_name"
+}
+
+cmd_list() {
+  local f
+  printf '%-28s %-22s %-9s %s\n' NAME REPO STATUS PATH
+  for f in $(state_all); do
+    printf '%-28s %-22s %-9s %s\n' "$(jq -r .name "$f")" "$(jq -r '.repo | split("/") | last' "$f")" "$(jq -r .status "$f")" "$(jq -r '.path' "$f" | sed "s|^$HOME|~|")"
+  done
+}
+
+pr_badge() { # dir branch -> "PR#123 open" or ""
+  local json
+  json=$(cd "$1" && gh pr view "$2" --json number,state,isDraft 2>/dev/null) || return 0
+  local state=$(jq -r '.state | ascii_downcase' <<<"$json")
+  [[ $(jq -r .isDraft <<<"$json") == true && $state == open ]] && state=draft
+  print -- "PR#$(jq -r .number <<<"$json") $state"
+}
+
+# Keep repo sessions labeled with the repo name, and workspace tabs with
+# "name · PR#123 open".
+cmd_refresh() {
+  migrate
+  local f sessions
+  sessions=$(rex ls --json 2>/dev/null) || return 0
+  for f in "$STATE_DIR"/sessions/*(N); do
+    local sid=$(<$f)
+    local current=$(jq -r --arg id "$sid" '.sessions[]? | select(.session_id == $id) | .label' <<<"$sessions")
+    [[ -n $current && $current != ${f:t} ]] && rex session rename "$sid" "${f:t}" >/dev/null 2>&1
+  done
+  for f in $(state_all); do
+    [[ $(jq -r .status "$f") == active ]] || continue
+    local sid=$(jq -r .session_id "$f") wid=$(jq -r '.window_id // empty' "$f") name=$(jq -r .name "$f")
+    [[ -n $wid ]] || continue
+    local current=$(rex window ls -s "$sid" --json 2>/dev/null | jq -r --arg id "$wid" '.windows[]? | select(.window_id == $id) | .label')
+    [[ -n $current ]] || continue  # tab was closed outside rex-ws
+    local badge=$(pr_badge "$(jq -r .path "$f")" "$(jq -r .branch "$f")")
+    local want=$name; [[ -n $badge ]] && want="$name · $badge"
+    [[ $current == $want ]] || rex window rename -s "$sid" "$wid" "$want" >/dev/null 2>&1 || true
+  done
+}
+
+# Workspaces made before repo grouping had a session each. Adopt that session
+# as the repo's session if the repo has none yet; either way, record its tab.
+migrate() {
+  local f
+  for f in $(state_all); do
+    [[ $(jq -r .status "$f") == active && $(jq -r '.window_id // empty' "$f") == "" ]] || continue
+    local sid=$(jq -r .session_id "$f") repo=$(jq -r .repo "$f") name=$(jq -r .name "$f")
+    session_exists "$sid" || continue
+    local wid=$(windows_of "$sid" | head -1)
+    [[ -n $wid ]] || continue
+    if [[ -z $(repo_session "$repo") ]]; then
+      set_repo_session "$repo" "$sid"
+      rex session rename "$sid" "${repo:t}" >/dev/null 2>&1
+    fi
+    rex window rename -s "$sid" "$wid" "$name" >/dev/null 2>&1
+    state_write "$f" "$(jq --arg wid "$wid" '.window_id=$wid' "$f")"
+  done
+}
+
+cmd_watch() {
+  local pidfile=$STATE_DIR/watch.pid
+  if [[ -f $pidfile ]] && kill -0 "$(<$pidfile)" 2>/dev/null; then return 0; fi
+  print -- $$ > "$pidfile"
+  trap '[[ "$(<$pidfile 2>/dev/null)" == $$ ]] && rm -f "$pidfile"' EXIT
+  while true; do
+    detach "$SELF" events   # no-op if it's already running
+    cmd_reconcile >/dev/null 2>&1 || true
+    cmd_refresh 2>/dev/null || true
+    local r; for r in ${(f)"$(list_repos)"}; do cmd_spare "$r" 2>/dev/null || true; done
+    sleep $REFRESH_SECONDS
+  done
+}
+
+ui_done() { [[ -z ${WS_RESULT:-} || -f $WS_RESULT ]] || print "{}" > "$WS_RESULT" }
+
+# Run a command interactively in a palette popup; keep the popup open on failure.
+cmd_ui() {
+  local sub=${1:-}; shift || true
+  # Tell the waiting palette action we're done even if nothing was created,
+  # including when the popup is cancelled with Ctrl-C or closed.
+  if [[ -n ${WS_RESULT:-} ]]; then
+    trap 'ui_done; exit 130' INT TERM HUP
+  fi
+  print -- "\e]2;rex-ws $sub\a"
+  local rc=0
+  case $sub in
+    new) cmd_new "$@" || rc=$? ;;
+    archive) cmd_archive "$@" || rc=$? ;;
+    restore) cmd_restore "$@" || rc=$? ;;
+    close-guard) cmd_close_guard || rc=$? ;;
+    add-repo) cmd_add_repo_ui || rc=$? ;;
+    *) die "unknown ui command '$sub'"; rc=1 ;;
+  esac
+  ui_done
+  if (( rc )); then
+    print -n -- "\nPress Enter to close. "; read -r _
+  else
+    sleep 2
+  fi
+  return $rc
+}
+
+main() {
+  local cmd=${1:-help}; shift || true
+  case $cmd in new|archive|restore|ui|list|ls) migrate 2>/dev/null || true ;; esac
+  case $cmd in
+    new) cmd_new "$@" ;;
+    archive) cmd_archive "$@" ;;
+    restore) cmd_restore "$@" ;;
+    list|ls) cmd_list ;;
+    repo|repos) cmd_repo "$@" ;;
+    refresh) cmd_refresh ;;
+    spare) cmd_spare "$@" ;;
+    await) cmd_await "$@" ;;
+    reconcile) cmd_reconcile ;;
+    check-close) cmd_check_close "$@" ;;
+    events) cmd_events ;;
+    watch) cmd_watch ;;
+    ui) cmd_ui "$@" ;;
+    help|-h|--help) sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+    *) die "unknown command '$cmd' (see rex-ws help)" ;;
+  esac
+}
+
+main "$@"

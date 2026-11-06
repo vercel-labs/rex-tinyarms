@@ -1,0 +1,44 @@
+#!/bin/zsh
+# Uninstall rex-ws: stop its background processes, remove it from init.lua,
+# and remove the links install.sh made. Your workspaces, their branches, and
+# ~/rex-workspaces are left alone.
+#
+#   ./uninstall.sh [--no-reload]
+
+emulate -L zsh
+setopt no_unset pipe_fail
+
+REPO=${0:A:h}
+BIN_DIR=${REX_WS_BIN_DIR:-$HOME/.local/bin}
+if [[ -n ${REX_CONFIG:-} ]]; then INIT=$REX_CONFIG
+else INIT=${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua; fi
+CONFIG_DIR=${INIT:h}
+STATE_DIR=${REX_WS_HOME:-$HOME/rex-workspaces}/.rex-ws
+reload=1
+[[ ${1:-} == --no-reload ]] && reload=0
+
+say() { print -- "$*" }
+
+# Stop background processes (their pid files are in the state folder).
+for p in watch events; do
+  f=$STATE_DIR/$p.pid
+  [[ -f $f ]] && kill "$(<$f)" 2>/dev/null && say "Stopped rex-ws $p"
+done
+pkill -f "rex do $STATE_DIR/events.lua" 2>/dev/null
+
+# Remove the require line.
+if [[ -f $INIT ]] && grep -q 'require("rex-ws")' "$INIT"; then
+  cp "$INIT" "$INIT.bak-rex-ws"
+  tmp=$(mktemp)
+  grep -v 'require("rex-ws")' "$INIT" > "$tmp"; cat "$tmp" > "$INIT"; command rm -f -- "$tmp"
+  say "Removed rex-ws from $INIT (backup: init.lua.bak-rex-ws)"
+fi
+
+# Remove links, only if they point into this repo.
+for link in "$BIN_DIR/rex-ws" "$CONFIG_DIR/rex-ws.lua"; do
+  [[ -L $link && $(readlink "$link") == $REPO/* ]] && command rm -f -- "$link" && say "Removed $link"
+done
+
+(( reload )) && rex config reload >/dev/null 2>&1 && say "Reloaded Rex's config."
+
+say "Your workspaces and branches are untouched. Delete ${STATE_DIR:h} yourself if you no longer want them."
