@@ -47,7 +47,7 @@ ln -sf "$REPO/rex/rex-ws.lua" "$CONFIG_DIR/rex-ws.lua"
 say "Linked $BIN_DIR/rex-ws and $CONFIG_DIR/rex-ws.lua"
 
 # ---- init.lua
-opts="bin = \"$BIN_DIR/rex-ws\""
+opts="bin = \"$BIN_DIR/rex-ws\", rex = \"$(command -v rex)\""
 (( guard )) && opts+=", guard_close = true"
 line="require(\"rex-ws\").setup{ $opts }"
 if [[ ! -f $INIT ]]; then

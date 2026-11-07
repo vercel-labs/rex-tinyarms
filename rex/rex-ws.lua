@@ -7,6 +7,8 @@
 -- Options, all optional:
 --
 --   bin          path to the rex-ws CLI (default ~/.local/bin/rex-ws)
+--   rex          path to the rex CLI, for processes Rex starts without it on
+--                their PATH (install.sh fills this in; rex-ws also looks for it)
 --   home         where workspaces live (default $REX_WS_HOME or ~/rex-workspaces)
 --   keys         true for the default shortcuts, false for none, or a table
 --                such as { new = "ctrl+cmd+n", jump = false } to change some
@@ -35,7 +37,7 @@ function M.setup(opts)
   local home = os.getenv("HOME")
   local bin = opts.bin or (home .. "/.local/bin/rex-ws")
   local ws_home = opts.home or os.getenv("REX_WS_HOME") or (home .. "/rex-workspaces")
-  local env = { REX_WS_HOME = ws_home }
+  local env = { REX_WS_HOME = ws_home, REX_WS_REX = opts.rex }
   local last_tab = ws_home .. "/.rex-ws/last-tab.json"
 
   -- The directory of the focused pane, so New Workspace can offer its repo first.
@@ -63,6 +65,7 @@ function M.setup(opts)
           command = {
             "env",
             "REX_WS_HOME=" .. ws_home,
+            "REX_WS_REX=" .. (opts.rex or ""),
             "WS_CWD=" .. cwd,
             "WS_SESSION=" .. (ctx.session_id or ""),
             "WS_WINDOW=" .. window_id,

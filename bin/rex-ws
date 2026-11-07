@@ -23,6 +23,15 @@ setopt err_return pipe_fail no_unset typeset_silent
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
+# Processes Rex starts from init.lua don't get the rex CLI on their PATH. Find
+# it, or every Rex query from the background would fail.
+if [[ -z ${REX_WS_REX:-} ]] && ! command -v rex >/dev/null; then
+  for c in "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex" \
+           /Applications/Rex*.app/Contents/Helpers/*/Contents/MacOS/rex(N); do
+    if [[ -x $c ]]; then export PATH="${c:h}:$PATH"; break; fi
+  done
+fi
+
 WS_HOME=${REX_WS_HOME:-$HOME/rex-workspaces}
 STATE_DIR=$WS_HOME/.rex-ws
 REPOS_FILE=$STATE_DIR/repos  # one repo folder per line
@@ -49,7 +58,7 @@ state_write() { # file json
 
 state_all() { # prints every state file
   local f
-  for f in "$STATE_DIR"/*.json(N); do print -- "$f"; done
+  for f in "$STATE_DIR"/*--*.json(N); do print -- "$f"; done
 }
 
 # Find a workspace state file by name, session id, or directory.
@@ -349,8 +358,10 @@ close_workspace() { # session_id window_id
 # Remote Control. Otherwise try directly, which needs Remote Control.
 select_session() { # session_id window_id name
   if [[ -n ${WS_RESULT:-} ]]; then
-    jq -n --arg sid "$1" --arg wid "$2" '{session_id:$sid, window_id:$wid}' > "$WS_RESULT.tmp" && mv "$WS_RESULT.tmp" "$WS_RESULT"
-    info "Press ctrl+cmd+j to go to '$3'."
+    # popup_block lets rex-ws.lua recognize Enter pressed in this popup.
+    jq -n --arg sid "$1" --arg wid "$2" --arg pb "${REX_BLOCK:-}" --arg name "$3" \
+      '{session_id:$sid, window_id:$wid, popup_block:$pb, name:$name}' > "$WS_RESULT.tmp" && mv "$WS_RESULT.tmp" "$WS_RESULT"
+    JUMP_NAME=$3
     return 0
   fi
   rex do session.select session_id="$1" window_id="$2" >/dev/null 2>&1 ||
@@ -373,6 +384,21 @@ latest_conversation() { # dir
   local proj=$CLAUDE_PROJECTS/${1//[\/.]/-}
   local -a files=( $proj/*.jsonl(N.om) )
   (( ${#files} )) && print -- ${files[1]:t:r}
+  return 0
+}
+
+# The branch a workspace's folder is on now. Agents often switch or rename the
+# branch, so this, not the name given at New, is what Archive keeps and
+# Restore checks out. Empty for a detached HEAD or a missing folder.
+current_branch() { # dir
+  [[ -d $1 ]] && git -C "$1" branch --show-current 2>/dev/null
+  return 0
+}
+
+# Remember the folder's current branch before it goes away.
+record_branch() { # statefile
+  local b=$(current_branch "$(jq -r .path "$1")")
+  [[ -n $b ]] && state_write "$1" "$(jq --arg b "$b" '.branch=$b' "$1")"
   return 0
 }
 
@@ -407,20 +433,27 @@ window_alive() { # session window
 
 cmd_reconcile() {
   local lock=$STATE_DIR/reconcile.lock again=$STATE_DIR/reconcile.again
-  if ! mkdir "$lock" 2>/dev/null; then
-    # Another run is going; ask it to go once more, unless the lock is stale.
-    if [[ -n $(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null) ]]; then rmdir "$lock" 2>/dev/null; else touch "$again"; return 0; fi
-    mkdir "$lock" 2>/dev/null || return 0
-  fi
-  {
-    while true; do
-      rm -f "$again"
-      reconcile_once
-      [[ -e $again ]] || break
-    done
-  } always {
-    rmdir "$lock" 2>/dev/null
-  }
+  while true; do
+    if ! mkdir "$lock" 2>/dev/null; then
+      if [[ -n $(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null) ]]; then
+        rmdir "$lock" 2>/dev/null; continue          # stale lock from a killed run
+      fi
+      touch "$again"                                 # ask the running one to go again
+      [[ -d $lock ]] && return 0                     # it's still running, so it will
+      continue                                       # it just finished: take over
+    fi
+    {
+      while true; do
+        rm -f "$again"
+        reconcile_once
+        [[ -e $again ]] || break
+      done
+    } always {
+      rmdir "$lock" 2>/dev/null
+    }
+    # A request can land between the last check and releasing the lock.
+    [[ -e $again ]] || break
+  done
 }
 
 # Whether a workspace tab is "open", "gone", or "unknown". It's "gone" only
@@ -486,6 +519,7 @@ reconcile_once() {
     local tab=$(tab_state "$sid" "$wid")
     if [[ $tab != gone ]]; then log_decision "$name: tab $tab on recheck, left alone"; continue; fi
     record_conversation "$f"
+    record_branch "$f"
     local now=$(date -u +%FT%TZ) use=idle saved=clean
     if [[ -d $dir ]]; then use=$(dir_use "$dir"); saved=$(dir_saved "$dir" "$f"); fi
     if [[ -d $dir && ( $use != idle || $saved != clean ) ]]; then
@@ -542,7 +576,9 @@ end
 rex.on("window_closed", reconcile)
 rex.on("session_destroyed", reconcile)
 LUA
-  rex do "$script" --all
+  print -- "$(date -u +%FT%TZ) starting (pid $$)" >> "$STATE_DIR/events.log"
+  rex do "$script" --all >> "$STATE_DIR/events.log" 2>&1
+  print -- "$(date -u +%FT%TZ) rex do exited with $?" >> "$STATE_DIR/events.log"
 }
 
 # Wait for a popup to hand over its new tab, print it, and remove the file.
@@ -640,6 +676,7 @@ cmd_archive() {
         info "Saved WIP commit $(git -C "$dir" rev-parse --short HEAD)."
       fi
     fi
+    record_branch "$sf"
     git -C "$repo" worktree remove --force "$dir" || die "git worktree remove failed"
   fi
   git -C "$repo" worktree prune
@@ -703,7 +740,7 @@ cmd_list() {
 
 pr_badge() { # dir branch -> "PR#123 open" or ""
   local json
-  json=$(cd "$1" && gh pr view "$2" --json number,state,isDraft 2>/dev/null) || return 0
+  json=$(cd "$1" && command ${REX_WS_GH:-gh} pr view "$2" --json number,state,isDraft 2>/dev/null) || return 0
   local state=$(jq -r '.state | ascii_downcase' <<<"$json")
   [[ $(jq -r .isDraft <<<"$json") == true && $state == open ]] && state=draft
   print -- "PR#$(jq -r .number <<<"$json") $state"
@@ -726,7 +763,9 @@ cmd_refresh() {
     [[ -n $wid ]] || continue
     local current=$(rex window ls -s "$sid" --json 2>/dev/null | jq -r --arg id "$wid" '.windows[]? | select(.window_id == $id) | .label')
     [[ -n $current ]] || continue  # tab was closed outside rex-ws
-    local badge=$(pr_badge "$(jq -r .path "$f")" "$(jq -r .branch "$f")")
+    local dir=$(jq -r .path "$f") branch
+    branch=$(current_branch "$dir"); [[ -n $branch ]] || branch=$(jq -r .branch "$f")
+    local badge=$(pr_badge "$dir" "$branch")
     local want=$name; [[ -n $badge ]] && want="$name · $badge"
     [[ $current == $want ]] || rex window rename -s "$sid" "$wid" "$want" >/dev/null 2>&1 || true
   done
@@ -788,6 +827,9 @@ cmd_ui() {
   ui_done
   if (( rc )); then
     print -n -- "\nPress Enter to close. "; read -r _
+  elif [[ -n ${JUMP_NAME:-} ]]; then
+    print -- "\nTo go there, press ctrl+cmd+j (Go to New Workspace)."
+    sleep 3
   else
     sleep 2
   fi

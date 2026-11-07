@@ -146,7 +146,7 @@ ui t3b $T new
 expect "Repo (number" >/dev/null; type_line "beta"
 expect "Workspace name for beta:" >/dev/null; type_line "handoff"
 check "created handoff"                     expect "Created handoff"
-check "popup says how to jump there"       expect "Press ctrl+cmd+j to go to 'handoff'"
+check "popup says how to jump there"       expect "To go there, press ctrl+cmd+j"
 wait $AWAIT
 check "await returns the new tab"           test "$(jq -r .window_id $T/results/h1.out)" = "$(st beta--handoff window_id)"
 check "await returns its session"           test "$(jq -r .session_id $T/results/h1.out)" = $BETA
@@ -256,6 +256,10 @@ rex session rename $BETA "renamed-session" >/dev/null
 $W refresh
 check "refresh restores tab label"          test "$(window_label $BETA $(st beta--b2 window_id))" = b2
 check "refresh restores session label"      test "$(session_label $BETA)" = beta
+# Rex starts background processes without rex on their PATH; rex-ws must cope.
+rex window rename -s $BETA $(st beta--b2 window_id) "renamed-again" >/dev/null
+env -u REX_WS_REX PATH=/usr/bin:/bin:/usr/sbin:/sbin $W refresh
+check "refresh works without rex on PATH"   test "$(window_label $BETA $(st beta--b2 window_id))" = b2
 
 # 13. A workspace from before grouping (its own session, no tab id) is adopted.
 git -C $T/src/delta worktree add -q --no-track -b legacy $T/ws/delta/legacy origin/main
@@ -384,6 +388,23 @@ REX_WS_AGENT=$T/agentbin/claude $W restore w1 >/dev/null 2>&1
 check "no conversations: fresh agent"       test "$(agent_args)" = ""
 REX_WS_AGENT=$T/agentbin/claude $W archive w1 --yes >/dev/null 2>&1
 
+# 20. Agents switch branches. The PR badge, Archive and Restore follow the
+#     folder's current branch, not the name given at New.
+mkrepo theta; $W repo add $T/src/theta 2>/dev/null; wait_spare theta
+$W new theta t1 >/dev/null 2>&1
+git -C $T/ws/theta/t1 switch -q -c agent-branch
+print -l '#!/bin/sh' '[ "$3" = agent-branch ] && echo '"'"'{"number":7,"state":"OPEN","isDraft":false}'"'"' && exit 0' 'exit 1' > $T/stub/gh; chmod +x $T/stub/gh
+THETA=$(st theta--t1 session_id)
+REX_WS_GH=$T/stub/gh $W refresh
+check "badge uses the current branch"       test "$(window_label $THETA $(st theta--t1 window_id))" = "t1 · PR#7 open"
+print work > $T/ws/theta/t1/work.txt; git -C $T/ws/theta/t1 add -A; git -C $T/ws/theta/t1 commit -qm work
+$W archive t1 --yes >/dev/null 2>&1
+check "archive records the current branch"  test "$(st theta--t1 branch)" = agent-branch
+$W restore t1 >/dev/null 2>&1
+check "restore checks out that branch"      test "$(git -C $T/ws/theta/t1 branch --show-current)" = agent-branch
+check "with its work"                       test -f $T/ws/theta/t1/work.txt
+$W archive t1 --yes >/dev/null 2>&1
+
 check "ready checkouts aren't workspaces"    eval '! $W list | grep -q spares'
 wait_spare delta
 $W repo rm delta >/dev/null
@@ -396,7 +417,7 @@ done
 for s in $TEST_SESSIONS; do rex kill $s >/dev/null 2>&1; done
 kill $EVENTS 2>/dev/null; pkill -f "rex do $T/ws/.rex-ws/events.lua" 2>/dev/null
 check "cleanup closed all repo sessions"    eval '! session_alive $ALPHA && ! session_alive $BETA && ! session_alive $LEGACY'
-[[ $T == /tmp/rexws-e2e.* ]] && rm -rf -- $T
+if (( fail == 0 )); then [[ $T == /tmp/rexws-e2e.* ]] && rm -rf -- $T; else print -- "kept $T for inspection"; fi
 
 print -- "\n$pass passed, $fail failed"
 (( fail == 0 ))
