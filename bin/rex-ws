@@ -394,8 +394,11 @@ agent_is_claude() {
 
 # The id of the newest conversation in dir, or nothing.
 latest_conversation() { # dir
-  local proj=$CLAUDE_PROJECTS/${1//[\/.]/-}
-  local -a files=( $proj/*.jsonl(N.om) )
+  # Claude keys by the folder it ran in, which may be the resolved path
+  # (/tmp is /private/tmp), so look under both spellings.
+  local real=${1:A}
+  local -a files=( $CLAUDE_PROJECTS/${1//[\/.]/-}/*.jsonl(N.om) $CLAUDE_PROJECTS/${real//[\/.]/-}/*.jsonl(N.om) )
+  files=( ${(u)files} )
   (( ${#files} )) && print -- ${files[1]:t:r}
   return 0
 }
@@ -444,30 +447,39 @@ window_alive() { # session window
   windows_of "$1" | grep -qxF -- "$2"
 }
 
-cmd_reconcile() {
-  local lock=$STATE_DIR/reconcile.lock again=$STATE_DIR/reconcile.again
+# Run fn under a named lock. A call while it's held asks the holder to run fn
+# once more instead of waiting, so bursts of events coalesce.
+with_lock() { # name fn
+  local lock=$STATE_DIR/$1.lock again=$STATE_DIR/$1.again
   while true; do
     if ! mkdir "$lock" 2>/dev/null; then
-      if [[ -n $(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null) ]]; then
-        rmdir "$lock" 2>/dev/null; continue          # stale lock from a killed run
+      # A lock whose holder is gone (killed, crashed) is stale at once. Without
+      # a pid yet, give the holder a moment, and fall back to the lock's age.
+      local holder=$(<$lock/pid 2>/dev/null)
+      if [[ -n $holder ]] && ! kill -0 "$holder" 2>/dev/null ||
+         [[ -n $(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null) ]]; then
+        rm -rf -- "$lock"; continue
       fi
       touch "$again"                                 # ask the running one to go again
       [[ -d $lock ]] && return 0                     # it's still running, so it will
       continue                                       # it just finished: take over
     fi
+    print -- $$ > "$lock/pid"
     {
       while true; do
         rm -f "$again"
-        reconcile_once
+        $2
         [[ -e $again ]] || break
       done
     } always {
-      rmdir "$lock" 2>/dev/null
+      rm -rf -- "$lock"
     }
     # A request can land between the last check and releasing the lock.
     [[ -e $again ]] || break
   done
 }
+
+cmd_reconcile() { with_lock reconcile reconcile_once }
 
 # Whether a workspace tab is "open", "gone", or "unknown". It's "gone" only
 # when Rex answered and the answer shows no such tab. Any failure is "unknown".
@@ -514,6 +526,9 @@ dir_saved() { # dir statefile
 log_decision() { print -r -- "$(date -u +%FT%TZ) $*" >> "$STATE_DIR/reconcile.log" }
 
 reconcile_once() {
+  # After a restart, workspace tabs are gone until revived. Don't archive them
+  # while the user hasn't answered the revive prompt yet.
+  [[ -f $REVIVE ]] && return 0
   local f
   local -a candidates=()
   for f in $(state_all); do
@@ -586,8 +601,17 @@ cmd_events() {
 local function reconcile()
   rex.exec.start({ "$SELF", "reconcile" }, { detach = true, stdout = false, stderr = false })
 end
+local function snapshot()
+  rex.exec.start({ "$SELF", "snapshot" }, { detach = true, stdout = false, stderr = false })
+end
 rex.on("window_closed", reconcile)
 rex.on("session_destroyed", reconcile)
+-- Save the layout whenever it changes. Not on session_destroyed: a server
+-- shutting down could otherwise save an empty snapshot over a good one.
+for _, ev in ipairs({ "session_view_changed", "session_label_changed", "window_label_changed",
+                      "session_created", "terminal.process_changed" }) do
+  rex.on(ev, snapshot)
+end
 LUA
   print -- "$(date -u +%FT%TZ) starting (pid $$)" >> "$STATE_DIR/events.log"
   rex do "$script" --all >> "$STATE_DIR/events.log" 2>&1
@@ -805,6 +829,8 @@ migrate() {
 # from init.lua can be killed by Rex later, so the config calls this instead.
 # Each exits at once if a copy is already running.
 cmd_start() {
+  revive_check
+  [[ -f $REVIVE ]] && detach "$SELF" revive-prompt
   detach "$SELF" watch
   detach "$SELF" events
 }
@@ -817,6 +843,7 @@ cmd_watch() {
   while true; do
     detach "$SELF" events   # no-op if it's already running
     cmd_reconcile >/dev/null 2>&1 || true
+    cmd_snapshot >/dev/null 2>&1 || true
     cmd_refresh 2>/dev/null || true
     local r; for r in ${(f)"$(list_repos)"}; do cmd_spare "$r" 2>/dev/null || true; done
     sleep $REFRESH_SECONDS
@@ -841,6 +868,7 @@ cmd_ui() {
     restore) cmd_restore "$@" || rc=$? ;;
     close-guard) cmd_close_guard || rc=$? ;;
     add-repo) cmd_add_repo_ui || rc=$? ;;
+    revive) cmd_revive_ui || rc=$? ;;
     *) die "unknown ui command '$sub'"; rc=1 ;;
   esac
   ui_done
@@ -853,6 +881,178 @@ cmd_ui() {
     sleep 2
   fi
   return $rc
+}
+
+# ---------- saving and reviving sessions ----------
+# Rex sessions live only as long as the Rex server. rex-ws saves every
+# session's tabs, splits and pane folders after each change, and when the
+# server comes back fresh (a reboot, a server restart) it offers to rebuild
+# them: shells in their old folders, with Claude resuming its conversation.
+
+SNAPSHOT=$STATE_DIR/snapshot.json          # the current server's sessions
+REVIVE=$STATE_DIR/revive.json              # a previous server's sessions, awaiting an answer
+DECLINED=$STATE_DIR/revive.declined.json   # what was declined, for `rex-ws revive` later
+
+server_instance() { rex whoami --json 2>/dev/null | jq -r '.instance_id // empty' }
+
+# If the saved snapshot came from another server instance, the server
+# restarted: set it aside for the revive prompt so nothing saves over it.
+revive_check() {
+  [[ -f $SNAPSHOT && ! -f $REVIVE ]] || return 0
+  local now saved
+  now=$(server_instance); [[ -n $now ]] || return 0
+  saved=$(jq -r '.instance // empty' "$SNAPSHOT")
+  [[ $saved != $now ]] || return 0
+  if [[ $(jq '.sessions | length' "$SNAPSHOT") -gt 0 ]]; then mv "$SNAPSHOT" "$REVIVE"; else rm -f "$SNAPSHOT"; fi
+}
+
+# Sessions to save. Tests restrict this with REX_WS_ONLY_SESSIONS=<prefix>;
+# otherwise test sessions (rexws-test-*) are skipped.
+session_saved() { # label
+  if [[ -n ${REX_WS_ONLY_SESSIONS:-} ]]; then [[ $1 == ${REX_WS_ONLY_SESSIONS}* ]]
+  else [[ $1 != rexws-test-* ]]; fi
+}
+
+# The Claude conversation a pane is running, if any: --resume <id> from its
+# command line, else the newest conversation in its folder.
+pane_conversation() { # pid cwd
+  local -a args=( ${(z)"$(ps -o args= -p "$1" 2>/dev/null)"} ) i
+  for (( i = 1; i < ${#args}; i++ )); do
+    [[ ${args[i]} == (--resume|-r) ]] && { print -- ${args[i+1]}; return 0 }
+  done
+  latest_conversation "$2"
+}
+
+# The pid of a Claude process in a pane: the pane's foreground process itself,
+# or one or two levels below it (workspace tabs run Claude under a small
+# wrapper that keeps the tab open when Claude exits).
+claude_pid() { # pid
+  local p c
+  for p in $1 ${(f)"$(pgrep -P $1 2>/dev/null)"} ${(f)"$(for c in ${(f)"$(pgrep -P $1 2>/dev/null)"}; do pgrep -P $c 2>/dev/null; done)"}; do
+    [[ -n $p ]] || continue
+    local -a args=( ${(z)"$(ps -o args= -p $p 2>/dev/null)"} )
+    [[ ${args[1]:t} == claude ]] && { print -- $p; return 0 }
+  done
+  return 0
+}
+
+cmd_snapshot() { with_lock snapshot snapshot_once }
+
+snapshot_once() {
+  [[ -f $REVIVE ]] && return 0
+  local inst; inst=$(server_instance); [[ -n $inst ]] || return 0
+  if [[ -f $SNAPSHOT && $(jq -r '.instance // empty' "$SNAPSHOT") != $inst ]]; then
+    revive_check; return 0
+  fi
+  local sessions; sessions=$(rex ls --json 2>/dev/null) || return 0
+  local -a saved=()
+  local sid label view facts bid info fg cwd conv cpid wsmap f
+  wsmap=$(for f in $(state_all); do jq -c 'select(.status == "active" and .window_id != null) | {(.window_id): (input_filename | split("/") | last)}' "$f"; done | jq -s 'add // {}')
+  for sid in $(jq -r '.sessions[]?.session_id' <<<"$sessions"); do
+    label=$(jq -r --arg id "$sid" '.sessions[] | select(.session_id == $id) | .label' <<<"$sessions")
+    session_saved "$label" || continue
+    # Any failure aborts the whole snapshot: a partial one is worse than none.
+    view=$(rex api call -s "$sid" session.view '{}' 2>/dev/null) || return 0
+    facts='{}'
+    for bid in $(jq -r '.windows[].layers[] | select(.kind == "tiled") | .blocks[].block_id' <<<"$view"); do
+      # A pane that can't answer yet (just started) is saved without its folder.
+      info=$(rex block call -s "$sid" -b "$bid" process '{}' 2>/dev/null) || info='{}'
+      fg=$(jq -c '.foreground // {}' <<<"$info")
+      cwd=$(jq -r '.foreground.cwd // .ancestors[0].cwd // empty' <<<"$info")
+      conv="" cpid=""
+      [[ -n $(jq -r '.pid // empty' <<<"$fg") ]] && cpid=$(claude_pid "$(jq -r .pid <<<"$fg")")
+      [[ -n $cpid ]] && conv=$(pane_conversation "$cpid" "$cwd")
+      facts=$(jq -c --arg b "$bid" --arg cwd "$cwd" --arg conv "$conv" \
+        '. + {($b): {cwd: (if $cwd == "" then null else $cwd end), conversation: (if $conv == "" then null else $conv end)}}' <<<"$facts")
+    done
+    saved+=$(jq -c --arg label "$label" --argjson facts "$facts" --argjson ws "$wsmap" '
+      def node(labels): if .split then {split: {direction: .split.direction, ratio: .split.ratio,
+                                                before: (.split.before | node(labels)), after: (.split.after | node(labels))}}
+                        else {block: ($facts[.block_id] + {label: labels[.block_id]})} end;
+      .active_window_id as $active |
+      {label: $label, windows: [.windows[] |
+        ([.layers[] | select(.kind == "tiled")][0]) as $tiled |
+        (reduce $tiled.blocks[] as $b ({}; . + {($b.block_id): $b.label})) as $labels |
+        {label, active: (.window_id == $active), workspace: ($ws[.window_id] // null), layout: ($tiled.layout | node($labels))}]}' <<<"$view")
+  done
+  local json; json=$(jq -n --arg inst "$inst" --arg now "$(date -u +%FT%TZ)" '{instance: $inst, saved_at: $now, sessions: $ARGS.positional | map(fromjson)}' --args -- $saved)
+  print -r -- "$json" > "$SNAPSHOT.tmp" && mv "$SNAPSHOT.tmp" "$SNAPSHOT"
+}
+
+# Rebuild the sessions in a snapshot. Workspace tabs come back as workspaces.
+cmd_revive() { # [file]
+  local file=${1:-}
+  [[ -n $file ]] || { [[ -f $REVIVE ]] && file=$REVIVE || file=$DECLINED; }
+  [[ -f $file ]] || die "no saved sessions to revive"
+  local -a agent=( ${(z)AGENT} )
+  local wrapper='"$@"; exec "${SHELL:-/bin/zsh}" -l'
+  local n=$(jq '.sessions | length' "$file") i
+  for (( i = 0; i < n; i++ )); do
+    local entry=$(jq -c ".sessions[$i]" "$file")
+    local req=$(jq -c --arg home "$HOME" --arg wrapper "$wrapper" --argjson agent "$(jq -nc '$ARGS.positional' --args -- $agent)" '
+      def mk: if .split then {split: {direction: .split.direction, ratio: .split.ratio, before: (.split.before | mk), after: (.split.after | mk)}}
+              else {block: ({flavor: "com.superlogical.terminal.shell",
+                             options: ({cwd: (.block.cwd // $home)} +
+                                       (if .block.conversation then {command: (["sh", "-c", $wrapper, "rex-ws-agent"] + $agent + ["--resume", .block.conversation])} else {} end))}
+                            + (if .block.label then {label: .block.label} else {} end))} end;
+      {label: .label, initial_windows: [.windows[] | {window_label: .label, layout: (.layout | mk)}]}' <<<"$entry")
+    local res; res=$(rex api call session.create "$req") || { print -u2 -- "rex-ws: couldn't revive $(jq -r .label <<<"$entry")"; continue; }
+    local sid=$(jq -r .session_id <<<"$res") w=0 nw=$(jq '.windows | length' <<<"$entry")
+    for (( w = 0; w < nw; w++ )); do
+      local wid=$(jq -r ".initial_windows[$w].window_id" <<<"$res")
+      local wsfile=$(jq -r ".windows[$w].workspace // empty" <<<"$entry")
+      if [[ -n $wsfile && -f $STATE_DIR/$wsfile ]]; then
+        local sf=$STATE_DIR/$wsfile
+        state_write "$sf" "$(jq --arg sid "$sid" --arg wid "$wid" '.status="active" | .archived_at=null | .session_id=$sid | .window_id=$wid' "$sf")"
+        set_repo_session "$(jq -r .repo "$sf")" "$sid"
+      fi
+      [[ $(jq -r ".windows[$w].active" <<<"$entry") == true ]] &&
+        rex api call -s "$sid" session.focus_window "$(jq -nc --arg w "$wid" '{window_id: $w}')" >/dev/null 2>&1
+    done
+    info "Revived $(jq -r .label <<<"$entry") ($nw tabs)"
+  done
+  [[ $file == $REVIVE ]] && rm -f "$REVIVE"
+  [[ $file == $DECLINED ]] && rm -f "$DECLINED"
+  sleep 1   # let the new panes start, so the snapshot sees their folders
+  cmd_snapshot
+}
+
+# After a restart, wait for the app to show a session, then ask there.
+cmd_revive_prompt() {
+  local pidfile=$STATE_DIR/revive-prompt.pid
+  if [[ -f $pidfile ]] && kill -0 "$(<$pidfile)" 2>/dev/null; then return 0; fi
+  print -- $$ > "$pidfile"
+  local i sid wid
+  for i in {1..120}; do
+    [[ -f $REVIVE ]] || return 0
+    sid=${REX_WS_PROMPT_SESSION:-$(rex ls --json 2>/dev/null | jq -r '.sessions[-1].session_id // empty')}
+    if [[ -n $sid ]]; then
+      wid=$(rex api call -s "$sid" session.view '{}' 2>/dev/null | jq -r '.active_window_id // empty')
+      if [[ -n $wid ]]; then
+        # Popups start with Rex's environment; carry rex-ws's own settings over.
+        local -a settings=( ${(f)"$(env | grep '^REX_WS_' | grep -v '^REX_WS_PROMPT_SESSION=')"} "REX_WS_HOME=$WS_HOME" )
+        local cmd=$(jq -nc --args '$ARGS.positional' -- env $settings "$SELF" ui revive)
+        rex api call -s "$sid" session.new_layer "$(jq -nc --arg w "$wid" --argjson cmd "$cmd" --arg home "$HOME" \
+          '{window_id: $w, bounds: [0.15, 0.15, 0.7, 0.6], focus: true, layout: {block: {flavor: "com.superlogical.terminal.shell", label: "rex-ws revive", options: {cwd: $home, command: $cmd}}}}')" >/dev/null && return 0
+      fi
+    fi
+    sleep 2
+  done
+}
+
+cmd_revive_ui() {
+  [[ -f $REVIVE ]] || { info "Nothing to revive."; return 0; }
+  local n=$(jq '.sessions | length' "$REVIVE") tabs=$(jq '[.sessions[].windows[]] | length' "$REVIVE")
+  print -- "Rex restarted. These sessions were open before (saved $(jq -r '.saved_at | sub("T"; " ") | sub("Z"; " UTC")' "$REVIVE")):\n"
+  jq -r '.sessions[] | "  \(.label): \([.windows[].label] | join(", "))"' "$REVIVE"
+  print -n -- "\nRestore $n sessions ($tabs tabs)? [Y/n] "
+  local reply; read -r reply
+  if [[ $reply == [nN]* ]]; then
+    mv "$REVIVE" "$DECLINED"
+    info "Not restored. Run 'rex-ws revive' to bring them back later."
+    return 0
+  fi
+  cmd_revive "$REVIVE"
 }
 
 main() {
@@ -872,6 +1072,9 @@ main() {
     events) cmd_events ;;
     watch) cmd_watch ;;
     start) cmd_start ;;
+    snapshot) cmd_snapshot ;;
+    revive) cmd_revive "$@" ;;
+    revive-prompt) cmd_revive_prompt ;;
     ui) cmd_ui "$@" ;;
     help|-h|--help) sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command '$cmd' (see rex-ws help)" ;;

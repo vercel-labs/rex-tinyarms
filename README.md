@@ -45,6 +45,17 @@ The repo picker and the Restore list take arrow keys, clicks (double-click to pi
 
 Agent status (working, waiting, done) comes from Rex itself: Claude Code reports it, and Rex shows it in tabs, the Activity sidebar and notifications.
 
+## Sessions survive restarts
+
+Rex sessions live only as long as the Rex server. rex-ws saves all your sessions after every change: their names, tabs and order, splits, and each pane's folder. It also notes which Claude conversation each pane is running. If the server comes back fresh, after a reboot or a server restart, a popup lists what was open and asks whether to restore it:
+
+- Each pane reopens as a shell in its old folder.
+- Where Claude was running, it resumes that exact conversation.
+- Workspace tabs come back as workspaces. Closed-tab handling waits until you answer, so they aren't archived in the meantime.
+- Other programs (editors, dev servers, ssh) aren't restarted, and scrollback can't come back.
+
+If you answer No, `rex-ws revive` brings them back later. The snapshot lives in `~/rex-workspaces/.rex-ws/snapshot.json`. Sessions named `rexws-test-*` aren't saved.
+
 ## Closing tabs
 
 With `--guard-close`, cmd+w and alt+cmd+w refuse to close a workspace tab that has uncommitted or unpushed work, and open the Archive prompt instead. This replaces Rex's own bindings for those two keys.
