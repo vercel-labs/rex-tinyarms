@@ -264,7 +264,7 @@ pick_repo() { # prints a repo path
   while true; do
     i=1
     for r in $shown; do
-      printf '  %2d  %-32s %s\n' $i "${r:t}" "${${r:h}/#$HOME/~}" >&2
+      printf '  %2d  %-24s %s\n' $i "${r:t}" "$r" >&2
       (( i++ ))
     done
     print -n -u2 -- "Repo (number, filter, or a folder path to add; Enter = ${shown[1]:t}): "
