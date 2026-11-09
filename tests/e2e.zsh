@@ -45,6 +45,9 @@ popup() { # session window sub
 
 screen() { rex capture -s $S -b $B --trim --unwrap 2>/dev/null }
 type_line() { rex send -s $S -b $B -- "$1"$'\r' }
+# Pick in an fzf list: type a filter (if any), give fzf a moment to apply it,
+# then press Enter. A person never types and presses Enter in the same instant.
+pick() { [[ -n ${1:-} ]] && rex send -s $S -b $B -- "$1"; sleep 0.6; rex send -s $S -b $B -- $'\r' }
 
 expect() { # text [seconds]
   local i
@@ -106,10 +109,10 @@ TIP=$(push_commit alpha after-spare)
 
 # 2. The reported bug: a filter that matches nothing, then Enter for the default.
 ui t2 $T new
-check "picker lists repos"                  expect "Repo (number, filter"
-type_line "on-call"
-check "no-match filter re-prompts"          expect "nothing matches 'on-call'"
-type_line ""
+check "picker lists repos"                  expect "Repo for the new workspace"
+pick "on-call"
+check "no-match filter re-prompts"          expect "Nothing matches 'on-call'"
+pick ""
 check "Enter picks the first repo"          expect "Workspace name for alpha:"
 type_line "on-call"
 check "workspace created after re-prompt"   expect "Created on-call from origin/main"
@@ -126,7 +129,7 @@ check "alpha session has 2 tabs"            test "$(window_count $ALPHA)" = 2
 
 # 3. A filter that matches one repo.
 ui t3 $T new
-expect "Repo (number" >/dev/null; type_line "bet"
+expect "Repo for the new workspace" >/dev/null; pick "bet"
 check "filter selects beta"                 expect "Workspace name for beta:"
 type_line "b1"
 check "created b1"                          expect "Created b1"
@@ -143,7 +146,7 @@ RESULT=$T/results/h1.json
 $W await $RESULT > $T/results/h1.out &
 AWAIT=$!
 ui t3b $T new
-expect "Repo (number" >/dev/null; type_line "beta"
+expect "Repo for the new workspace" >/dev/null; pick "beta"
 expect "Workspace name for beta:" >/dev/null; type_line "handoff"
 check "created handoff"                     expect "Created handoff"
 check "popup says how to jump there"       expect "To go there, press ctrl+cmd+j"
@@ -153,7 +156,7 @@ check "await returns its session"           test "$(jq -r .session_id $T/results
 check "await removes the handoff file"      test ! -e $RESULT
 RESULT=$T/results/h2.json
 ui t3c $T new
-expect "Repo (number" >/dev/null
+expect "Repo for the new workspace" >/dev/null
 rex send-key -s $S -b $B ctrl+c
 for i in {1..40}; do [[ -f $RESULT ]] && break; sleep 0.25; done
 check "cancel hands over nothing"           test "$(cat $RESULT 2>/dev/null)" = "{}"
@@ -163,8 +166,8 @@ RESULT=""
 #    has to fall back to a fresh checkout.
 mkdir -p $T/ws/.spares/beta.building
 ui t4 $T new
-expect "Repo (number" >/dev/null; type_line "2"
-check "number 2 selects beta"               expect "Workspace name for beta:"
+expect "Repo for the new workspace" >/dev/null; rex send-key -s $S -b $B down; pick ""
+check "arrow down selects beta"               expect "Workspace name for beta:"
 type_line "b2"
 check "created b2 in beta session"          expect "Created b2"
 check "b2 shares beta session"              test "$(st beta--b2 session_id)" = $BETA
@@ -174,25 +177,25 @@ rmdir $T/ws/.spares/beta.building
 
 # 5. The focused pane's repo comes first.
 ui t5 $T/src/beta new
-check "cwd repo is the default"             expect "Enter = beta"
-type_line ""
+check "cwd repo is the default"             expect "▶ beta"
+pick ""
 expect "Workspace name for beta:" >/dev/null; type_line "b3"
 check "created b3"                          expect "Created b3"
 
 # 6. Errors keep the popup open with a clear message.
 ui t6 $T new
-expect "Repo (number" >/dev/null; type_line "alpha"
+expect "Repo for the new workspace" >/dev/null; pick "alpha"
 expect "Workspace name for alpha:" >/dev/null; type_line "first-one"
 check "duplicate name is refused"           expect "already exists"
 check "popup waits for Enter on error"      expect "Press Enter to close."
 ui t7 $T new
-expect "Repo (number" >/dev/null; type_line "alpha"
+expect "Repo for the new workspace" >/dev/null; pick "alpha"
 expect "Workspace name for alpha:" >/dev/null; type_line ""
 check "empty name is refused"               expect "a name is required"
 
 # 7. A path typed at a non-empty picker adds that repo.
 ui t8 $T new
-expect "Repo (number" >/dev/null; type_line "$T/src/gamma"
+expect "Repo for the new workspace" >/dev/null; pick "$T/src/gamma"
 check "path at picker adds gamma"           expect "Workspace name for gamma:"
 type_line "g1"
 check "created g1"                          expect "Created g1"
@@ -220,7 +223,7 @@ check "WIP commit on branch"                eval 'git -C $T/src/alpha log -1 --f
 RESULT=$T/results/h3.json
 ui t9 $T restore
 check "restore lists archived"              expect "first-one"
-type_line ""
+pick ""
 check "restored"                            expect "Restored 'first-one'"
 check "restore uses the ready checkout"     expect "Switching the ready checkout to first-one"
 check "restored on its branch"              test "$(git -C $T/ws/alpha/first-one branch --show-current)" = first-one
@@ -238,7 +241,7 @@ popup $GAMMA $(st gamma--g1 window_id) archive
 check "last tab closes the repo session"    wait_gone session_alive $GAMMA
 check "clean archive needs no prompt"       test "$(st gamma--g1 status)" = archived
 ui t10 $T restore
-expect "Restore which" >/dev/null; type_line "1"
+expect "Restore which" >/dev/null; pick ""
 check "restore reopens a gamma session"     expect "Restored 'g1'"
 check "new gamma session labeled gamma"     test "$(session_label $(st gamma--g1 session_id))" = gamma
 
@@ -271,7 +274,7 @@ $W list >/dev/null
 check "legacy session becomes repo session" test "$(session_label $LEGACY)" = delta
 check "legacy tab labeled with its name"    test "$(window_label $LEGACY $(st delta--legacy window_id))" = legacy
 ui t13 $T new
-expect "Repo (number" >/dev/null; type_line "delta"
+expect "Repo for the new workspace" >/dev/null; pick "delta"
 expect "Workspace name for delta:" >/dev/null; type_line "d2"
 check "new delta workspace joins it"        expect "Created d2"
 check "d2 is in the legacy session"         test "$(st delta--d2 session_id)" = $LEGACY
@@ -295,7 +298,7 @@ check "its unsaved work stays on disk"      test -f $T/ws/eps/dirty1/wip.txt
 check "repo session stays (keep1 open)"     session_alive $EPS
 ui t14 $T restore
 check "restore lists it as closed"          expect "closed with unsaved work"
-type_line "1"
+pick ""
 check "restore reopens the closed one"      expect "Restored 'dirty1'"
 check "unsaved work is still there"         test -f $T/ws/eps/dirty1/wip.txt
 check "it's active again"                   test "$(st eps--dirty1 status)" = active
@@ -404,6 +407,18 @@ $W restore t1 >/dev/null 2>&1
 check "restore checks out that branch"      test "$(git -C $T/ws/theta/t1 branch --show-current)" = agent-branch
 check "with its work"                       test -f $T/ws/theta/t1/work.txt
 $W archive t1 --yes >/dev/null 2>&1
+
+# 21. When the agent exits (Ctrl-C, /exit, a crash), the tab stays open with a
+#     shell in the workspace; only the user closes it.
+mkrepo iota; $W repo add $T/src/iota 2>/dev/null; wait_spare iota
+REX_WS_AGENT=true $W new iota quits >/dev/null 2>&1   # "true" exits at once
+sleep 3
+IOTA=$(st iota--quits session_id)
+check "tab survives the agent exiting"      window_alive $IOTA $(st iota--quits window_id)
+check "workspace stays active"              test "$(st iota--quits status)" = active
+IB=$(rex window ls -s $IOTA --json | jq -r --arg w $(st iota--quits window_id) '.windows[] | select(.window_id==$w) | .focused_block_id')
+check "it's a shell in the workspace"       eval '[[ $(rex block call -s $IOTA -b $IB process "{}" | jq -r .foreground.cwd) == *"/ws/iota/quits" ]]'
+$W archive quits --yes >/dev/null 2>&1
 
 check "ready checkouts aren't workspaces"    eval '! $W list | grep -q spares'
 wait_spare delta

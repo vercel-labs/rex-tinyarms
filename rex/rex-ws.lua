@@ -197,8 +197,8 @@ function M.setup(opts)
   -- Archive. Both exit at once if a copy is already running, so reloading the
   -- config is safe.
   if opts.background ~= false then
-    rex.exec.start({ bin, "watch" }, { detach = true, stdout = false, stderr = false, env = env })
-    rex.exec.start({ bin, "events" }, { detach = true, stdout = false, stderr = false, env = env })
+    -- rex-ws start detaches them from Rex, which can kill processes it started.
+    rex.exec({ bin, "start" }, { timeout = 10, stdout = false, stderr = false, env = env })
   end
 end
 

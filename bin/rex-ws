@@ -246,6 +246,20 @@ restore_checkout() { # repo branch dir
   git -C "$repo" -c checkout.workers=0 worktree add --quiet "$dir" "$branch" || die "git worktree add failed"
 }
 
+# Lists use fzf: arrow keys, click to select, double-click to pick, type to
+# filter. Input is "label<TAB>value" lines. Prints two lines: what was typed,
+# then the chosen value (empty if nothing matched). Fails if cancelled.
+fzf_pick() { # header
+  local out
+  out=$(fzf --layout=reverse --height=~90% --info=inline-right \
+            --header="$1" --header-first --prompt='filter> ' --pointer='▶' \
+            --delimiter=$'\t' --with-nth=1 --no-sort --cycle \
+            --print-query --bind 'enter:accept-or-print-query')
+  [[ -n $out ]] || return 1
+  local query=${out%%$'\n'*} chosen=""
+  [[ $out == *$'\n'* ]] && chosen=${${out#*$'\n'}#*$'\t'}
+  print -r -- "$query"; print -r -- "$chosen"
+}
 pick_repo() { # prints a repo path
   local -a repos=( ${(f)"$(list_repos)"} )
   local here choice
@@ -259,22 +273,17 @@ pick_repo() { # prints a repo path
     [[ -n $choice ]] || die "no repo chosen"
     add_repo "$choice"; return
   fi
-  local -a shown=( $repos ) filtered
-  local i r
+  local msg="" out query chosen r
   while true; do
-    i=1
-    for r in $shown; do
-      printf '  %2d  %-24s %s\n' $i "${r:t}" "$r" >&2
-      (( i++ ))
-    done
-    print -n -u2 -- "Repo (number, filter, or a folder path to add; Enter = ${shown[1]:t}): "
-    read -r choice
-    if [[ -z $choice ]]; then print -- $shown[1]; return 0; fi
-    if is_path "$choice"; then add_repo "$choice"; return; fi
-    if [[ $choice == <-> ]] && (( choice >= 1 && choice <= ${#shown} )); then print -- $shown[$choice]; return 0; fi
-    filtered=(); for r in $repos; do [[ ${r:t:l} == *${choice:l}* ]] && filtered+=$r; done
-    if (( ${#filtered} == 1 )); then print -- $filtered[1]; return 0; fi
-    if (( ${#filtered} == 0 )); then print -u2 "  nothing matches '$choice'"; shown=( $repos ); else shown=( $filtered ); fi
+    out=$(for r in $repos; do printf '%-24s %s\t%s\n' "${r:t}" "${r/#$HOME/~}" "$r"; done |
+      fzf_pick "${msg:+$msg
+}Repo for the new workspace: ↑↓ or click, Enter to pick. Type a folder path to add one.") || die "cancelled"
+    # $(...) drops the empty second line when nothing matched.
+    query=${out%%$'\n'*}; chosen=""; [[ $out == *$'\n'* ]] && chosen=${out#*$'\n'}
+    # A typed path always means "add this", even if it fuzzy-matches a repo.
+    if is_path "$query"; then add_repo "$query"; return; fi
+    if [[ -n $chosen ]]; then print -- "$chosen"; return 0; fi
+    msg="Nothing matches '$query'."
   done
 }
 
@@ -323,6 +332,10 @@ set_repo_session() { # repo session_id
 open_workspace() { # repo name path command...
   local repo=$1 name=$2 dir=$3; shift 3
   local sid json wid
+  # Keep the tab when the agent exits (Ctrl-C, /exit, a crash): drop into a
+  # shell in the workspace instead, so only the user closes the tab.
+  local -a cmd=( sh -c '"$@"; exec "${SHELL:-/bin/zsh}" -l' rex-ws-agent "$@" )
+  set -- "${cmd[@]}"
   sid=$(repo_session "$repo")
   if [[ -n $sid ]]; then
     json=$(rex window new -s "$sid" "$name" -c "$dir" --json -- "$@") || return 1
@@ -692,16 +705,14 @@ pick_archived() {
   for f in $(state_all); do [[ $(jq -r .status "$f") == (archived|closed) ]] && files+=$f; done
   (( ${#files} )) || die "no archived or closed workspaces"
   files=( ${(f)"$(for f in $files; do print -- "$(jq -r .archived_at "$f") $f"; done | sort -r | cut -d' ' -f2-)"} )
-  local i=1
-  for f in $files; do
-    printf '  %2d  %-28s %-20s %s %s\n' $i "$(jq -r .name "$f")" "$(jq -r '.repo | split("/") | last' "$f")" \
-      "$(jq -r 'if .status == "closed" then "closed with unsaved work" else "archived" end' "$f")" "$(jq -r '.archived_at[0:10]' "$f")" >&2
-    (( i++ ))
-  done
-  local choice; print -n -u2 -- "Restore which (number, Enter = 1)? "; read -r choice
-  [[ -z $choice ]] && choice=1
-  [[ $choice == <-> ]] && (( choice >= 1 && choice <= ${#files} )) || die "no such entry"
-  print -- $files[$choice]
+  local out chosen
+  out=$(for f in $files; do
+    printf '%-28s %-20s %-26s %s\t%s\n' "$(jq -r .name "$f")" "$(jq -r '.repo | split("/") | last' "$f")" \
+      "$(jq -r 'if .status == "closed" then "closed with unsaved work" else "archived" end' "$f")" "$(jq -r '.archived_at[0:10]' "$f")" "$f"
+  done | fzf_pick "Restore which workspace? ↑↓ or click, Enter to restore. Type to filter.") || die "cancelled"
+  chosen=""; [[ $out == *$'\n'* ]] && chosen=${out#*$'\n'}
+  [[ -n $chosen ]] || die "nothing matches '${out%%$'\n'*}'"
+  print -- "$chosen"
 }
 
 cmd_restore() {
@@ -790,6 +801,14 @@ migrate() {
   done
 }
 
+# Start the background processes in their own sessions. Processes Rex starts
+# from init.lua can be killed by Rex later, so the config calls this instead.
+# Each exits at once if a copy is already running.
+cmd_start() {
+  detach "$SELF" watch
+  detach "$SELF" events
+}
+
 cmd_watch() {
   local pidfile=$STATE_DIR/watch.pid
   if [[ -f $pidfile ]] && kill -0 "$(<$pidfile)" 2>/dev/null; then return 0; fi
@@ -852,6 +871,7 @@ main() {
     check-close) cmd_check_close "$@" ;;
     events) cmd_events ;;
     watch) cmd_watch ;;
+    start) cmd_start ;;
     ui) cmd_ui "$@" ;;
     help|-h|--help) sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command '$cmd' (see rex-ws help)" ;;

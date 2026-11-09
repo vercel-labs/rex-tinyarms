@@ -35,7 +35,7 @@ say() { print -- "$*" }
 # ---- checks
 [[ $(uname) == Darwin ]] || fail "rex-ws supports macOS only for now"
 missing=()
-for c in rex git jq perl lsof; do command -v $c >/dev/null || missing+=$c; done
+for c in rex git jq fzf perl lsof; do command -v $c >/dev/null || missing+=$c; done
 (( ${#missing} )) && fail "missing required commands: ${missing[*]}"
 command -v gh >/dev/null || say "note: gh isn't installed, so tabs won't show PR state (brew install gh)"
 command -v claude >/dev/null || say "note: claude isn't on your PATH; set REX_WS_AGENT to the agent new workspaces should start"

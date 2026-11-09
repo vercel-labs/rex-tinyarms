@@ -12,7 +12,7 @@ Conductor-style workspaces for [Rex](https://www.superlogical.com/rex/docs). Eac
 
 ## Install
 
-You need macOS, Rex, `git`, `jq`, `perl` and `lsof`. `gh` (for PR labels) and `claude` are optional but expected.
+You need macOS, Rex, `git`, `jq`, `fzf`, `perl` and `lsof`. `gh` (for PR labels) and `claude` are optional but expected.
 
 ```sh
 git clone https://github.com/vercel-internal-playground/rex-ws ~/src/rex-ws
@@ -33,9 +33,12 @@ rex-ws repo add ~/src/my-repo
 | Restore Workspace | ctrl+cmd+r | `rex-ws restore [NAME]` |
 | Add Repo to Workspaces | | `rex-ws repo add PATH...` |
 
+The repo picker and the Restore list take arrow keys, clicks (double-click to pick) and typing to filter.
+
 `rex-ws list` shows your workspaces. `rex-ws repo ls` and `rex-ws repo rm` manage which repos New Workspace offers. You can also type a folder path straight into its picker.
 
 - **New** fetches the base branch from origin and creates a branch on the latest commit. It checks the branch out to `~/rex-workspaces/<repo>/<name>` and opens it as a tab in the repo's session, running `claude`. Each repo keeps one ready checkout in `~/rex-workspaces/.spares/`, so New only has to rewrite the files that changed. That's about 4 seconds instead of 13 on a 69,000-file repo, at the cost of one extra checkout on disk per repo.
+- **Tabs stay open.** If Claude exits (Ctrl-C, `/exit`, a crash), the tab drops into a shell in the workspace folder. Only you close it.
 - **Go to New Workspace** jumps to the tab you last created or restored. Rex can't switch tabs from a script without Remote Control, so this is one key press instead of automatic.
 - **Archive** warns about uncommitted or unpushed work. If you confirm, it saves uncommitted changes as a WIP commit, removes the folder, keeps the branch and closes the tab.
 - **Restore** recreates the folder at the same path and resumes the exact Claude conversation that was running there.
