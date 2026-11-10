@@ -187,8 +187,6 @@ function M.setup(opts)
       end,
     }
 
-    rex.unbind("cmd+w")
-    rex.unbind("alt+cmd+w")
     rex.bind("cmd+w", "ws_guard_close", { action = "client.close" })
     rex.bind("alt+cmd+w", "ws_guard_close", { action = "client.tab.close" })
   end
@@ -198,7 +196,8 @@ function M.setup(opts)
   -- config is safe.
   if opts.background ~= false then
     -- rex-ws start detaches them from Rex, which can kill processes it started.
-    rex.exec({ bin, "start" }, { timeout = 10, stdout = false, stderr = false, env = env })
+    -- Don't wait for it: Rex gives loading the config only a short deadline.
+    rex.exec.start({ bin, "start" }, { detach = true, stdout = false, stderr = false, env = env })
   end
 end
 
