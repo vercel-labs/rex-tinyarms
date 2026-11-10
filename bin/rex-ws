@@ -912,25 +912,47 @@ session_saved() { # label
   else [[ $1 != rexws-test-* ]]; fi
 }
 
-# The Claude conversation a pane is running, if any: --resume <id> from its
-# command line, else the newest conversation in its folder.
-pane_conversation() { # pid cwd
-  local -a args=( ${(z)"$(ps -o args= -p "$1" 2>/dev/null)"} ) i
+# The session an agent in a pane is running: the id on its command line if
+# there is one, else the newest session in its folder.
+pane_conversation() { # kind pid cwd
+  local -a args=( ${(z)"$(ps -o args= -p "$2" 2>/dev/null)"} ) i
   for (( i = 1; i < ${#args}; i++ )); do
-    [[ ${args[i]} == (--resume|-r) ]] && { print -- ${args[i+1]}; return 0 }
+    case $1 in
+      claude) [[ ${args[i]} == (--resume|-r) && ${args[i+1]} != -* ]] && { print -- ${args[i+1]}; return 0 } ;;
+      fx)     [[ ${args[i]} == (resume|--id|--resume) && ${args[i+1]} != (-*|last) ]] && { print -- ${args[i+1]}; return 0 } ;;
+    esac
   done
-  latest_conversation "$2"
+  case $1 in
+    claude) latest_conversation "$3" ;;
+    fx) latest_fx_session "$3" ;;
+  esac
 }
 
-# The pid of a Claude process in a pane: the pane's foreground process itself,
-# or one or two levels below it (workspace tabs run Claude under a small
-# wrapper that keeps the tab open when Claude exits).
-claude_pid() { # pid
+# fx keeps sessions per workspace; the newest one whose workspace holds dir.
+latest_fx_session() { # dir
+  local real=${1:A}
+  command ${REX_WS_FX:-fx} sessions --all --json --limit 100 2>/dev/null |
+    jq -r --arg d "$real" '[.sessions[]? | select(.workspace_root as $w | $d == $w or ($d | startswith($w + "/")))]
+                           | max_by(.updated_at_ms) | .id // empty'
+}
+
+# The command that resumes a saved agent session.
+resume_line() { # kind id
+  case $1 in
+    fx) print -r -- "${REX_WS_FX:-fx} session resume $2" ;;
+    *)  print -r -- "$AGENT --resume $2" ;;
+  esac
+}
+
+# The coding agent running in a pane, as "kind pid" (kind is claude or fx):
+# the pane's foreground process itself, or one or two levels below it
+# (workspace tabs run the agent under a small wrapper that keeps the tab open).
+agent_in_pane() { # pid
   local p c
   for p in $1 ${(f)"$(pgrep -P $1 2>/dev/null)"} ${(f)"$(for c in ${(f)"$(pgrep -P $1 2>/dev/null)"}; do pgrep -P $c 2>/dev/null; done)"}; do
     [[ -n $p ]] || continue
     local -a args=( ${(z)"$(ps -o args= -p $p 2>/dev/null)"} )
-    [[ ${args[1]:t} == claude ]] && { print -- $p; return 0 }
+    [[ ${args[1]:t} == (claude|fx) ]] && { print -- "${args[1]:t} $p"; return 0 }
   done
   return 0
 }
@@ -944,7 +966,7 @@ snapshot_once() {
   fi
   local sessions; sessions=$(rex ls --json 2>/dev/null) || return 0
   local -a panes=()
-  local sid label view bid info cwd cpid conv tab
+  local sid label view bid info cwd agent conv tab
   for sid in $(jq -r '.sessions[]?.session_id' <<<"$sessions"); do
     label=$(jq -r --arg id "$sid" '.sessions[] | select(.session_id == $id) | .label' <<<"$sessions")
     session_saved "$label" || continue
@@ -953,14 +975,14 @@ snapshot_once() {
     for bid in $(jq -r '.windows[].layers[] | select(.kind == "tiled") | .blocks[].block_id' <<<"$view"); do
       info=$(rex block call -s "$sid" -b "$bid" process '{}' 2>/dev/null) || continue
       [[ -n $(jq -r '.foreground.pid // empty' <<<"$info") ]] || continue
-      cpid=$(claude_pid "$(jq -r .foreground.pid <<<"$info")")
-      [[ -n $cpid ]] || continue
+      agent=$(agent_in_pane "$(jq -r .foreground.pid <<<"$info")")
+      [[ -n $agent ]] || continue
       cwd=$(jq -r '.foreground.cwd // .ancestors[0].cwd // empty' <<<"$info")
-      conv=$(pane_conversation "$cpid" "$cwd")
+      conv=$(pane_conversation ${(z)agent} "$cwd")
       [[ -n $conv ]] || continue
       tab=$(jq -r --arg b "$bid" '.windows[] | select([.layers[].blocks[].block_id] | index($b)) | .label' <<<"$view")
-      panes+=$(jq -nc --arg sid "$sid" --arg bid "$bid" --arg where "$label / ${tab%% · *}" --arg cwd "$cwd" --arg conv "$conv" \
-        '{session_id: $sid, block_id: $bid, where: $where, cwd: $cwd, conversation: $conv}')
+      panes+=$(jq -nc --arg sid "$sid" --arg bid "$bid" --arg where "$label / ${tab%% · *}" --arg cwd "$cwd" --arg conv "$conv" --arg agent "${agent%% *}" \
+        '{session_id: $sid, block_id: $bid, where: $where, cwd: $cwd, agent: $agent, conversation: $conv}')
     done
   done
   local json; json=$(jq -n --arg inst "$inst" --arg now "$(date -u +%FT%TZ)" '{instance: $inst, saved_at: $now, panes: $ARGS.positional | map(fromjson)}' --args -- $panes)
@@ -980,17 +1002,18 @@ cmd_revive() { # [file]
   for (( i = 0; i < n; i++ )); do
     local p=$(jq -c ".panes[$i]" "$file")
     local sid=$(jq -r .session_id <<<"$p") bid=$(jq -r .block_id <<<"$p") where=$(jq -r .where <<<"$p")
-    local conv=$(jq -r .conversation <<<"$p") cwd=$(jq -r .cwd <<<"$p")
-    # Two panes can map to one conversation (a guess from the folder); open it once.
-    [[ -n ${done_convs[$conv]:-} ]] && { info "Skipped $where: that conversation is resumed in ${done_convs[$conv]}."; continue; }
+    local conv=$(jq -r .conversation <<<"$p") cwd=$(jq -r .cwd <<<"$p") agent=$(jq -r '.agent // "claude"' <<<"$p")
+    local key="$agent $conv" name=${${agent/claude/Claude}}
+    # Two panes can map to one session (a guess from the folder); open it once.
+    [[ -n ${done_convs[$key]:-} ]] && { info "Skipped $where: that session is resumed in ${done_convs[$key]}."; continue; }
     local info; info=$(rex block call -s "$sid" -b "$bid" process '{}' 2>/dev/null) ||
       { info "Skipped $where: the pane is gone."; continue; }
     local now=$(jq -r '.foreground.cwd // .ancestors[0].cwd // empty' <<<"$info")
     [[ ${now:A} == ${cwd:A} ]] || { info "Skipped $where: it's in a different folder now."; continue; }
     [[ $(jq -r '.foreground.argv0 // "" | split("/") | last | ltrimstr("-")' <<<"$info") == (zsh|bash|fish|sh) ]] ||
       { info "Skipped $where: something is running there."; continue; }
-    rex send -s "$sid" -b "$bid" -- "$AGENT --resume $conv"$'\r' >/dev/null
-    info "Resumed Claude in $where"; resumed=$(( resumed + 1 )); done_convs[$conv]=$where
+    rex send -s "$sid" -b "$bid" -- "$(resume_line $agent $conv)"$'\r' >/dev/null
+    info "Resumed $name in $where"; resumed=$(( resumed + 1 )); done_convs[$key]=$where
   done
   info "Resumed $resumed of $n."
   [[ $file == $REVIVE || $file == $DECLINED ]] && rm -f "$file"
@@ -1023,9 +1046,9 @@ cmd_revive_prompt() {
 cmd_revive_ui() {
   [[ -f $REVIVE ]] || { info "Nothing to resume."; return 0; }
   local n=$(jq '.panes | length' "$REVIVE")
-  print -- "Rex restarted. Claude was running in these panes (saved $(jq -r '.saved_at | sub("T"; " ") | sub("Z"; " UTC")' "$REVIVE")):\n"
-  jq -r '.panes[] | "  \(.where)"' "$REVIVE"
-  print -n -- "\nResume Claude in all $n? [Y/n] "
+  print -- "Rex restarted. Coding agents were running in these panes (saved $(jq -r '.saved_at | sub("T"; " ") | sub("Z"; " UTC")' "$REVIVE")):\n"
+  jq -r '.panes[] | "  \(.where)  (\(.agent // "claude"))"' "$REVIVE"
+  print -n -- "\nResume them in all $n? [Y/n] "
   local reply; read -r reply
   if [[ $reply == [nN]* ]]; then
     mv "$REVIVE" "$DECLINED"

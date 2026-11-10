@@ -432,6 +432,16 @@ mkdir -p $T/agentbin2
 print -l '#!/bin/zsh' "print -r -- \"\${PWD:A}|\$*\" >> $T/agent-log" 'exec -a claude /usr/bin/perl -e "sleep" -- "$@"' > $T/agentbin2/claude
 chmod +x $T/agentbin2/claude
 STUB=$T/agentbin2/claude
+# A stand-in fx: answers `fx sessions --all --json` like the real one, and
+# otherwise looks like fx running (logs its folder and arguments, then waits).
+mkdir -p $T/fxbin
+print -l '#!/bin/zsh' \
+  'if [[ $1 == sessions ]]; then' \
+  "  print -r -- '{\"kind\":\"sessions\",\"sessions\":[{\"id\":\"fx-old\",\"workspace_root\":\"${T:A}/src/beta\",\"updated_at_ms\":1},{\"id\":\"fx-sess\",\"workspace_root\":\"${T:A}/src/beta\",\"updated_at_ms\":2},{\"id\":\"fx-other\",\"workspace_root\":\"/elsewhere\",\"updated_at_ms\":3}]}'" \
+  '  exit 0' 'fi' \
+  "print -r -- \"fx|\${PWD:A}|\$*\" >> $T/agent-log" 'exec -a fx /usr/bin/perl -e "sleep" -- "$@"' > $T/fxbin/fx
+chmod +x $T/fxbin/fx
+export REX_WS_FX=$T/fxbin/fx
 SNAPREPO=rexws-test-snap-repo
 mkrepo $SNAPREPO; $W repo add $T/src/$SNAPREPO 2>/dev/null; wait_spare $SNAPREPO
 REX_WS_AGENT=$STUB $W new $SNAPREPO wsx >/dev/null 2>&1
@@ -440,18 +450,22 @@ WSPROJ=$T/claude-projects/${${T:A}//[\/.]/-}-ws-$SNAPREPO-wsx; mkdir -p $WSPROJ;
 PLAIN=$(rex new rexws-test-snap-plain -c $T/src/alpha --json | jq -r .session_id)
 PB=$(rex block ls -s $PLAIN --json | jq -r '.blocks[0].block_id')
 IDLE=$(rex split -s $PLAIN -b $PB --split=right --focus=false --json | jq -r '.block_ids[0]')
+FXB=$(rex split -s $PLAIN -b $PB --split=below --focus=false --json | jq -r '.block_ids[0]')
 sleep 1; rex send -s $PLAIN -b $PB -- "$STUB --resume conv-plain"$'\r'
+rex send -s $PLAIN -b $FXB -- "cd $T/src/beta && $REX_WS_FX --resume"$'\r'
 sleep 2
 $W snapshot
 SNAP=$T/ws/.rex-ws/snapshot.json
-check "save lists the panes running Claude" test "$(jq '.panes | length' $SNAP)" = 2
+check "save lists the panes running agents" test "$(jq '.panes | length' $SNAP)" = 3
 check "with each pane's conversation"       eval '[[ $(jq -r ".panes[] | select(.block_id==\"$PB\") | .conversation" $SNAP) == conv-plain ]]'
 check "including under the tab wrapper"     eval '[[ $(jq -r ".panes[] | select(.where==\"$SNAPREPO / wsx\") | .conversation" $SNAP) == conv-ws ]]'
+check "fx is recognized"                    eval '[[ $(jq -r ".panes[] | select(.block_id==\"$FXB\") | .agent" $SNAP) == fx ]]'
+check "with its folder's newest session"    eval '[[ $(jq -r ".panes[] | select(.block_id==\"$FXB\") | .conversation" $SNAP) == fx-sess ]]'
 check "idle shells aren't listed"           eval '! jq -e ".panes[] | select(.block_id==\"$IDLE\")" $SNAP >/dev/null'
 
 # A restart leaves the same panes as shells: stop the stand-ins.
 simulate_restart() {
-  pkill -f "claude -e sleep" 2>/dev/null   # only the stand-ins have these arguments
+  pkill -f "(claude|fx) -e sleep" 2>/dev/null   # only the stand-ins have these arguments
   sleep 1
   jq '.instance = "an-older-server"' $SNAP > $SNAP.x && mv $SNAP.x $SNAP
   : > $T/agent-log
@@ -468,10 +482,11 @@ revive_popup
 check "popup lists where Claude was"        expect "rexws-test-snap-plain / "
 check "including the workspace tab"         expect "$SNAPREPO / wsx"
 type_line "y"
-check "it resumes both"                     expect "Resumed 2 of 2."
-for i in {1..20}; do [[ $(grep -c "resume" $T/agent-log 2>/dev/null) -ge 2 ]] && break; sleep 0.5; done
+check "it resumes all three"                expect "Resumed 3 of 3."
+for i in {1..20}; do [[ $(grep -c "resume" $T/agent-log 2>/dev/null) -ge 3 ]] && break; sleep 0.5; done
 check "in the plain pane, in its folder"    eval 'grep -q "/src/alpha|--resume conv-plain" $T/agent-log'
 check "and in the workspace tab"            eval 'grep -q "$SNAPREPO/wsx|--resume conv-ws" $T/agent-log'
+check "fx resumes its session"              eval 'grep -q "^fx|.*/src/beta|session resume fx-sess" $T/agent-log'
 check "the pending list is cleared"         test ! -f $T/ws/.rex-ws/revive.json
 
 # Safety: a pane in another folder, or busy, is skipped. Declining keeps the list.
@@ -487,7 +502,7 @@ check "declined list is kept"               test -f $T/ws/.rex-ws/revive.decline
 OUT=$(REX_WS_AGENT=$STUB $W revive 2>&1)
 check "a moved pane is skipped"             eval '[[ $OUT == *"Skipped rexws-test-snap-plain / "*"different folder"* ]]'
 check "a busy pane is skipped"              eval '[[ $OUT == *"Skipped $SNAPREPO / wsx: something is running"* ]]'
-check "nothing was typed into them"         eval '! grep -q resume $T/agent-log'
+check "nothing was typed into them"         eval '! grep -qE "conv-plain|conv-ws" $T/agent-log'
 check "rex-ws revive clears what it used"   test ! -f $T/ws/.rex-ws/revive.declined.json
 rex send-key -s $(st $SNAPREPO--wsx session_id) -b $WB ctrl+c
 # The same conversation listed for two panes is resumed only once.
@@ -497,7 +512,7 @@ jq -n --arg s $PLAIN --arg b $PB --arg i $IDLE --arg cwd ${${T}:A}/src/alpha '{i
   {session_id: $s, block_id: $i, where: "second", cwd: $cwd, conversation: "conv-dup"}]}' > $T/dup.json
 rex send -s $PLAIN -b $IDLE -- "cd $T/src/alpha"$'\r'; rex send -s $PLAIN -b $PB -- "cd $T/src/alpha"$'\r'; sleep 1
 OUT=$(REX_WS_AGENT=$STUB $W revive $T/dup.json 2>&1)
-check "a duplicate conversation opens once" eval '[[ $OUT == *"Skipped second: that conversation is resumed in first."* ]]'
+check "a duplicate conversation opens once" eval '[[ $OUT == *"Skipped second: that session is resumed in first."* ]]'
 sleep 1
 check "only one pane got it"                test "$(grep -c conv-dup $T/agent-log)" = 1
 $W archive wsx --yes >/dev/null 2>&1
