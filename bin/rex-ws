@@ -875,7 +875,7 @@ cmd_ui() {
   if (( rc )); then
     print -n -- "\nPress Enter to close. "; read -r _
   elif [[ -n ${JUMP_NAME:-} ]]; then
-    print -- "\nTo go there, press ctrl+cmd+j (Go to New Workspace)."
+    print -- "\nTo go there, press ctrl+cmd+g (Go to New Workspace)."
     sleep 3
   else
     sleep 2

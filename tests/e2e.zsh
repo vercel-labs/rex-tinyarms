@@ -149,7 +149,7 @@ ui t3b $T new
 expect "Repo for the new workspace" >/dev/null; pick "beta"
 expect "Workspace name for beta:" >/dev/null; type_line "handoff"
 check "created handoff"                     expect "Created handoff"
-check "popup says how to jump there"       expect "To go there, press ctrl+cmd+j"
+check "popup says how to jump there"       expect "To go there, press ctrl+cmd+g"
 wait $AWAIT
 check "await returns the new tab"           test "$(jq -r .window_id $T/results/h1.out)" = "$(st beta--handoff window_id)"
 check "await returns its session"           test "$(jq -r .session_id $T/results/h1.out)" = $BETA

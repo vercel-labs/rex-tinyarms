@@ -26,7 +26,7 @@ local terminal = "com.superlogical.terminal"
 
 local default_keys = {
   new = "ctrl+cmd+n",
-  jump = "ctrl+cmd+j",
+  jump = "ctrl+cmd+g",   -- not ctrl+cmd+j: something outside Rex swallows that one
   archive = "ctrl+cmd+a",
   restore = "ctrl+cmd+r",
   add_repo = false,
@@ -86,7 +86,7 @@ function M.setup(opts)
     keywords = "worktree branch conductor",
     -- The popup records the tab it creates. The action returns at once
     -- because the app ignores the keyboard while an action runs; Go to New
-    -- Workspace switches there.
+    -- Workspace (ctrl+cmd+g) switches there.
     run = function(ctx) popup(ctx, "new", last_tab) end,
   }
 

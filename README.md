@@ -28,7 +28,7 @@ rex-ws repo add ~/src/my-repo
 | Palette action | Key | CLI |
 | --- | --- | --- |
 | New Workspace | ctrl+cmd+n | `rex-ws new [REPO] [NAME]` |
-| Go to New Workspace | ctrl+cmd+j | |
+| Go to New Workspace | ctrl+cmd+g | |
 | Archive Workspace | ctrl+cmd+a | `rex-ws archive [NAME] [--yes]` |
 | Restore Workspace | ctrl+cmd+r | `rex-ws restore [NAME]` |
 | Add Repo to Workspaces | | `rex-ws repo add PATH...` |
