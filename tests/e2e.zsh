@@ -420,9 +420,10 @@ IB=$(rex window ls -s $IOTA --json | jq -r --arg w $(st iota--quits window_id) '
 check "it's a shell in the workspace"       eval '[[ $(rex block call -s $IOTA -b $IB process "{}" | jq -r .foreground.cwd) == *"/ws/iota/quits" ]]'
 $W archive quits --yes >/dev/null 2>&1
 
-# 22. Saving sessions, and reviving them after a (simulated) server restart.
-# Stop every background process this test started, so none saves a snapshot
-# behind the test's back.
+# 22. Resuming Claude after a (simulated) server restart. Rex brings panes
+#     back itself, as shells in their folders; rex-ws resumes Claude in them.
+# Stop every background process this test started, so none saves behind the
+# test's back.
 kill $(<$T/ws/.rex-ws/events.pid) 2>/dev/null; pkill -f "rex do $T/ws/.rex-ws/events.lua" 2>/dev/null; sleep 0.5
 # A stand-in that looks exactly like Claude from outside: the pane's process
 # is named claude and carries the same arguments. It logs its folder and
@@ -430,77 +431,77 @@ kill $(<$T/ws/.rex-ws/events.pid) 2>/dev/null; pkill -f "rex do $T/ws/.rex-ws/ev
 mkdir -p $T/agentbin2
 print -l '#!/bin/zsh' "print -r -- \"\${PWD:A}|\$*\" >> $T/agent-log" 'exec -a claude /usr/bin/perl -e "sleep" -- "$@"' > $T/agentbin2/claude
 chmod +x $T/agentbin2/claude
+STUB=$T/agentbin2/claude
 SNAPREPO=rexws-test-snap-repo
 mkrepo $SNAPREPO; $W repo add $T/src/$SNAPREPO 2>/dev/null; wait_spare $SNAPREPO
-REX_WS_AGENT=$T/agentbin2/claude $W new $SNAPREPO wsx >/dev/null 2>&1
+REX_WS_AGENT=$STUB $W new $SNAPREPO wsx >/dev/null 2>&1
 WSPROJ=$T/claude-projects/${${T:A}//[\/.]/-}-ws-$SNAPREPO-wsx; mkdir -p $WSPROJ; print '{}' > $WSPROJ/conv-ws.jsonl
-SH=com.superlogical.terminal.shell
-PLAIN=$(rex api call session.create "$(jq -nc --arg t "$T" --arg sh $SH --arg agent $T/agentbin2/claude '{label: "rexws-test-snap-plain", initial_windows: [
-  {window_label: "left-right", layout: {split: {direction: "horizontal", ratio: 0.3,
-     before: {block: {flavor: $sh, options: {cwd: "/tmp"}}}, after: {block: {flavor: $sh, label: "right pane", options: {cwd: $t}}}}}},
-  {window_label: "agent", layout: {block: {flavor: $sh, options: {cwd: ($t + "/src/alpha"), command: [$agent, "--resume", "conv-plain"]}}}},
-  {window_label: "solo", layout: {block: {flavor: $sh, options: {cwd: ($t + "/src")}}}}]}')" | jq -r .session_id)
+# A plain session: one pane running Claude from its shell, one idle shell.
+PLAIN=$(rex new rexws-test-snap-plain -c $T/src/alpha --json | jq -r .session_id)
+PB=$(rex block ls -s $PLAIN --json | jq -r '.blocks[0].block_id')
+IDLE=$(rex split -s $PLAIN -b $PB --split=right --focus=false --json | jq -r '.block_ids[0]')
+sleep 1; rex send -s $PLAIN -b $PB -- "$STUB --resume conv-plain"$'\r'
 sleep 2
 $W snapshot
 SNAP=$T/ws/.rex-ws/snapshot.json
-check "snapshot saves the test sessions"    eval '[[ $(jq "[.sessions[].label] | sort | join(\",\")" -r $SNAP) == "rexws-test-snap-plain,$SNAPREPO" ]]'
-check "it keeps tab names and order"        eval '[[ $(jq -r ".sessions[] | select(.label==\"rexws-test-snap-plain\") | [.windows[].label] | join(\",\")" $SNAP) == "left-right,agent,solo" ]]'
-check "it keeps the split and ratio"        eval '[[ $(jq -r ".sessions[] | select(.label==\"rexws-test-snap-plain\") | .windows[0].layout.split | \"\(.direction) \(.ratio)\"" $SNAP) == "horizontal 0.3" ]]'
-check "it keeps pane folders and labels"    eval '[[ $(jq -r ".sessions[] | select(.label==\"rexws-test-snap-plain\") | .windows[0].layout.split.after.block | \"\(.cwd)|\(.label)\"" $SNAP) == "${T:A}|right pane" ]]'
-check "it records a resumed conversation"   eval '[[ $(jq -r ".sessions[] | select(.label==\"rexws-test-snap-plain\") | .windows[1].layout.block.conversation" $SNAP) == conv-plain ]]'
-check "it links the workspace tab"          eval '[[ $(jq -r ".sessions[] | select(.label==\"$SNAPREPO\") | .windows[0].workspace" $SNAP) == "$SNAPREPO--wsx.json" ]]'
-check "and finds its conversation"          eval '[[ $(jq -r ".sessions[] | select(.label==\"$SNAPREPO\") | .windows[0].layout.block.conversation" $SNAP) == conv-ws ]]'
+check "save lists the panes running Claude" test "$(jq '.panes | length' $SNAP)" = 2
+check "with each pane's conversation"       eval '[[ $(jq -r ".panes[] | select(.block_id==\"$PB\") | .conversation" $SNAP) == conv-plain ]]'
+check "including under the tab wrapper"     eval '[[ $(jq -r ".panes[] | select(.where==\"$SNAPREPO / wsx\") | .conversation" $SNAP) == conv-ws ]]'
+check "idle shells aren't listed"           eval '! jq -e ".panes[] | select(.block_id==\"$IDLE\")" $SNAP >/dev/null'
 
+# A restart leaves the same panes as shells: stop the stand-ins.
 simulate_restart() {
-  rex kill $(jq -r '.session_id' $T/ws/.rex-ws/$SNAPREPO--wsx.json) >/dev/null 2>&1
-  for s in $(rex ls --json | jq -r '.sessions[] | select(.label | startswith("rexws-test-snap")) | .session_id'); do rex kill $s >/dev/null 2>&1; done
+  pkill -f "claude -e sleep" 2>/dev/null   # only the stand-ins have these arguments
+  sleep 1
   jq '.instance = "an-older-server"' $SNAP > $SNAP.x && mv $SNAP.x $SNAP
   : > $T/agent-log
 }
-revive_popup() { # answer
+revive_popup() {
   HOST=$(rex new rexws-test-host --json | jq -r .session_id); TEST_SESSIONS+=$HOST; sleep 1
-  REX_WS_AGENT=$T/agentbin2/claude REX_WS_PROMPT_SESSION=$HOST $W revive-prompt
+  REX_WS_AGENT=$STUB REX_WS_PROMPT_SESSION=$HOST $W revive-prompt
   S=$HOST; B=$(rex block ls -s $HOST --json | jq -r '.blocks[] | select(.label == "rex-ws revive") | .block_id')
 }
-session_by_label() { rex ls --json | jq -r --arg l "$1" '[.sessions[] | select(.label == $l)][-1].session_id // empty' }
-
 simulate_restart
 $W snapshot   # the first save on the "new" server notices the restart
-check "restart sets the old snapshot aside" eval '[[ -f $T/ws/.rex-ws/revive.json && ! -f $SNAP ]]'
-$W reconcile >/dev/null
-check "workspace isn't archived meanwhile"  test "$(st $SNAPREPO--wsx status)" = active
-revive_popup y
-check "popup says what will come back"      expect "rexws-test-snap-plain: left-right, agent, solo"
+check "restart sets the old list aside"     test -f $T/ws/.rex-ws/revive.json
+revive_popup
+check "popup lists where Claude was"        expect "rexws-test-snap-plain / "
+check "including the workspace tab"         expect "$SNAPREPO / wsx"
 type_line "y"
-check "sessions are revived"                expect "Revived rexws-test-snap-plain (3 tabs)"
-NP=$(session_by_label rexws-test-snap-plain)
-check "with their tabs in order"            eval '[[ $(rex window ls -s $NP --json | jq -r "[.windows[].label] | join(\",\")") == "left-right,agent,solo" ]]'
-check "and the split ratio"                 eval '[[ $(rex api call -s $NP session.view "{}" | jq -r ".windows[0].layers[0].layout.split.ratio") == 0.3 ]]'
-LB=$(rex api call -s $NP session.view '{}' | jq -r '.windows[0].layers[0].layout.split.before.block_id')
-check "panes reopen in their folders"       eval '[[ $(rex block call -s $NP -b $LB process "{}" | jq -r .foreground.cwd) == (/tmp|/private/tmp) ]]'
-for i in {1..20}; do grep -q conv-ws $T/agent-log 2>/dev/null && grep -q conv-plain $T/agent-log && break; sleep 0.5; done
-check "Claude resumes in a plain pane"      eval 'grep -q "/src/alpha|--resume conv-plain" $T/agent-log'
+check "it resumes both"                     expect "Resumed 2 of 2."
+for i in {1..20}; do [[ $(grep -c "resume" $T/agent-log 2>/dev/null) -ge 2 ]] && break; sleep 0.5; done
+check "in the plain pane, in its folder"    eval 'grep -q "/src/alpha|--resume conv-plain" $T/agent-log'
 check "and in the workspace tab"            eval 'grep -q "$SNAPREPO/wsx|--resume conv-ws" $T/agent-log'
-NR=$(st $SNAPREPO--wsx session_id)
-check "workspace is linked to its new tab"  window_alive $NR $(st $SNAPREPO--wsx window_id)
-check "in a session named after its repo"   test "$(session_label $NR)" = $SNAPREPO
-check "the repo session is registered"      test "$(<$T/ws/.rex-ws/sessions/$SNAPREPO)" = $NR
-for i in {1..40}; do [[ -f $SNAP ]] && break; sleep 0.25; done   # the revive saves right after it finishes
-check "a fresh snapshot replaces the old"   eval '[[ ! -f $T/ws/.rex-ws/revive.json && -f $SNAP && $(jq -r .instance $SNAP) != an-older-server ]]'
+check "the pending list is cleared"         test ! -f $T/ws/.rex-ws/revive.json
 
-# Declining keeps the sessions for later.
-simulate_restart
-$W snapshot
-revive_popup n
-expect "Restore" >/dev/null; type_line "n"
-check "declining explains how to revive"    expect "Run 'rex-ws revive'"
-check "declined sessions are kept"          test -f $T/ws/.rex-ws/revive.declined.json
-check "nothing was revived"                 test -z "$(session_by_label rexws-test-snap-plain)"
-REX_WS_AGENT=$T/agentbin2/claude $W revive >/dev/null
-check "rex-ws revive brings them back"      test -n "$(session_by_label rexws-test-snap-plain)"
-check "and clears what it used"             test ! -f $T/ws/.rex-ws/revive.declined.json
+# Safety: a pane in another folder, or busy, is skipped. Declining keeps the list.
+$W snapshot; simulate_restart
+rex send -s $PLAIN -b $PB -- "cd /"$'\r'            # the plain pane moved
+WB=$(rex window ls -s $(st $SNAPREPO--wsx session_id) --json | jq -r --arg w $(st $SNAPREPO--wsx window_id) '.windows[] | select(.window_id==$w) | .focused_block_id')
+rex send -s $(st $SNAPREPO--wsx session_id) -b $WB -- "sleep 300"$'\r'   # the workspace pane is busy
+sleep 1; $W snapshot
+revive_popup
+expect "Resume Claude" >/dev/null; type_line "n"
+check "declining explains how to resume"    expect "Run 'rex-ws revive'"
+check "declined list is kept"               test -f $T/ws/.rex-ws/revive.declined.json
+OUT=$(REX_WS_AGENT=$STUB $W revive 2>&1)
+check "a moved pane is skipped"             eval '[[ $OUT == *"Skipped rexws-test-snap-plain / "*"different folder"* ]]'
+check "a busy pane is skipped"              eval '[[ $OUT == *"Skipped $SNAPREPO / wsx: something is running"* ]]'
+check "nothing was typed into them"         eval '! grep -q resume $T/agent-log'
+check "rex-ws revive clears what it used"   test ! -f $T/ws/.rex-ws/revive.declined.json
+rex send-key -s $(st $SNAPREPO--wsx session_id) -b $WB ctrl+c
+# The same conversation listed for two panes is resumed only once.
+pkill -f "claude -e sleep" 2>/dev/null; sleep 1; : > $T/agent-log
+jq -n --arg s $PLAIN --arg b $PB --arg i $IDLE --arg cwd ${${T}:A}/src/alpha '{instance: "x", saved_at: "2026-01-01T00:00:00Z", panes: [
+  {session_id: $s, block_id: $b, where: "first", cwd: $cwd, conversation: "conv-dup"},
+  {session_id: $s, block_id: $i, where: "second", cwd: $cwd, conversation: "conv-dup"}]}' > $T/dup.json
+rex send -s $PLAIN -b $IDLE -- "cd $T/src/alpha"$'\r'; rex send -s $PLAIN -b $PB -- "cd $T/src/alpha"$'\r'; sleep 1
+OUT=$(REX_WS_AGENT=$STUB $W revive $T/dup.json 2>&1)
+check "a duplicate conversation opens once" eval '[[ $OUT == *"Skipped second: that conversation is resumed in first."* ]]'
+sleep 1
+check "only one pane got it"                test "$(grep -c conv-dup $T/agent-log)" = 1
 $W archive wsx --yes >/dev/null 2>&1
-for s in $(rex ls --json | jq -r '.sessions[] | select(.label | startswith("rexws-test-snap")) | .session_id'); do rex kill $s >/dev/null 2>&1; done
+rex kill $PLAIN >/dev/null 2>&1
 
 check "ready checkouts aren't workspaces"    eval '! $W list | grep -q spares'
 wait_spare delta

@@ -45,16 +45,11 @@ The repo picker and the Restore list take arrow keys, clicks (double-click to pi
 
 Agent status (working, waiting, done) comes from Rex itself: Claude Code reports it, and Rex shows it in tabs, the Activity sidebar and notifications.
 
-## Sessions survive restarts
+## Claude resumes after a restart
 
-Rex sessions live only as long as the Rex server. rex-ws saves all your sessions after every change: their names, tabs and order, splits, and each pane's folder. It also notes which Claude conversation each pane is running. If the server comes back fresh, after a reboot or a server restart, a popup lists what was open and asks whether to restore it:
+Rex brings your sessions, tabs and panes back after a server restart, in their folders, but every pane comes back as a fresh shell. rex-ws remembers which panes were running Claude, and which conversation each was running, and saves that after every change.
 
-- Each pane reopens as a shell in its old folder.
-- Where Claude was running, it resumes that exact conversation.
-- Workspace tabs come back as workspaces. Closed-tab handling waits until you answer, so they aren't archived in the meantime.
-- Other programs (editors, dev servers, ssh) aren't restarted, and scrollback can't come back.
-
-If you answer No, `rex-ws revive` brings them back later. The snapshot lives in `~/rex-workspaces/.rex-ws/snapshot.json`. Sessions named `rexws-test-*` aren't saved.
+After a restart, a popup lists those panes and asks whether to resume Claude in them. rex-ws only types `claude --resume <id>` into a pane that is in the same folder as before and sitting at a shell, so nothing goes into a pane that's busy or now holds something else. Each conversation is resumed in one pane only. If you answer No, `rex-ws revive` resumes them later. The list lives in `~/rex-workspaces/.rex-ws/snapshot.json`. Sessions named `rexws-test-*` aren't saved.
 
 ## Closing tabs
 
