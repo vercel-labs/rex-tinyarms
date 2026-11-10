@@ -100,7 +100,7 @@ check "state is active"                     test "$(st alpha--first-one status)"
 check "worktree exists"                     test -d $T/ws/alpha/first-one
 ALPHA=$(st alpha--first-one session_id)
 check "repo session labeled alpha"          test "$(session_label $ALPHA)" = alpha
-check "tab labeled first-one"               test "$(window_label $ALPHA $(st alpha--first-one window_id))" = first-one
+check "tab labeled first-one"               test "$(window_label $ALPHA $(st alpha--first-one window_id))" = "⎇ first-one"
 
 $W repo add $T/src/beta 2>/dev/null
 
@@ -230,7 +230,7 @@ check "restored on its branch"              test "$(git -C $T/ws/alpha/first-one
 check "state active again"                  test "$(st alpha--first-one status)" = active
 check "work is back"                        test -f $T/ws/alpha/first-one/f.txt
 check "restored into alpha session"         test "$(st alpha--first-one session_id)" = $ALPHA
-check "restored tab is labeled"             test "$(window_label $ALPHA $(st alpha--first-one window_id))" = first-one
+check "restored tab is labeled"             test "$(window_label $ALPHA $(st alpha--first-one window_id))" = "⎇ first-one"
 for i in {1..20}; do [[ -f $RESULT ]] && break; sleep 0.25; done
 check "restore hands over its tab"          test "$(jq -r .window_id $RESULT 2>/dev/null)" = "$(st alpha--first-one window_id)"
 RESULT=""
@@ -257,12 +257,12 @@ check "delta in list"                       eval '$W repo ls | grep -q "^delta "
 rex window rename -s $BETA $(st beta--b2 window_id) "renamed" >/dev/null
 rex session rename $BETA "renamed-session" >/dev/null
 $W refresh
-check "refresh restores tab label"          test "$(window_label $BETA $(st beta--b2 window_id))" = b2
+check "refresh restores tab label"          test "$(window_label $BETA $(st beta--b2 window_id))" = "⎇ b2"
 check "refresh restores session label"      test "$(session_label $BETA)" = beta
 # Rex starts background processes without rex on their PATH; rex-ws must cope.
 rex window rename -s $BETA $(st beta--b2 window_id) "renamed-again" >/dev/null
 env -u REX_WS_REX PATH=/usr/bin:/bin:/usr/sbin:/sbin $W refresh
-check "refresh works without rex on PATH"   test "$(window_label $BETA $(st beta--b2 window_id))" = b2
+check "refresh works without rex on PATH"   test "$(window_label $BETA $(st beta--b2 window_id))" = "⎇ b2"
 
 # 13. A workspace from before grouping (its own session, no tab id) is adopted.
 git -C $T/src/delta worktree add -q --no-track -b legacy $T/ws/delta/legacy origin/main
@@ -272,7 +272,7 @@ jq -n --arg sid $LEGACY --arg repo $T/src/delta --arg path $T/ws/delta/legacy \
   > $T/ws/.rex-ws/delta--legacy.json
 $W list >/dev/null
 check "legacy session becomes repo session" test "$(session_label $LEGACY)" = delta
-check "legacy tab labeled with its name"    test "$(window_label $LEGACY $(st delta--legacy window_id))" = legacy
+check "legacy tab labeled with its name"    test "$(window_label $LEGACY $(st delta--legacy window_id))" = "⎇ legacy"
 ui t13 $T new
 expect "Repo for the new workspace" >/dev/null; pick "delta"
 expect "Workspace name for delta:" >/dev/null; type_line "d2"
@@ -399,7 +399,7 @@ git -C $T/ws/theta/t1 switch -q -c agent-branch
 print -l '#!/bin/sh' '[ "$3" = agent-branch ] && echo '"'"'{"number":7,"state":"OPEN","isDraft":false}'"'"' && exit 0' 'exit 1' > $T/stub/gh; chmod +x $T/stub/gh
 THETA=$(st theta--t1 session_id)
 REX_WS_GH=$T/stub/gh $W refresh
-check "badge uses the current branch"       test "$(window_label $THETA $(st theta--t1 window_id))" = "t1 · PR#7 open"
+check "badge uses the current branch"       test "$(window_label $THETA $(st theta--t1 window_id))" = "⎇ t1 · PR#7 open"
 print work > $T/ws/theta/t1/work.txt; git -C $T/ws/theta/t1 add -A; git -C $T/ws/theta/t1 commit -qm work
 $W archive t1 --yes >/dev/null 2>&1
 check "archive records the current branch"  test "$(st theta--t1 branch)" = agent-branch

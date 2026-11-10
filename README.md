@@ -1,13 +1,13 @@
 # rex-ws
 
-Conductor-style workspaces for [Rex](https://www.superlogical.com/rex/docs). Each task gets its own git worktree and branch, opened as a Rex tab running Claude Code. Tabs are grouped by repo in the sidebar and labeled with their PR's state.
+Conductor-style workspaces for [Rex](https://www.superlogical.com/rex/docs). Each task gets its own git worktree and branch, opened as a Rex tab running Claude Code. Tabs are grouped by repo in the sidebar, marked with ⎇, and labeled with their PR's state.
 
 ```
 ▾ api
-    oncall · PR#12 open
-    fix-auth
+    ⎇ oncall · PR#12 open
+    ⎇ fix-auth
 ▾ front
-    nav-redesign · PR#88 draft
+    ⎇ nav-redesign · PR#88 draft
 ```
 
 ## Install

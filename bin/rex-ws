@@ -36,6 +36,9 @@ WS_HOME=${REX_WS_HOME:-$HOME/rex-workspaces}
 STATE_DIR=$WS_HOME/.rex-ws
 REPOS_FILE=$STATE_DIR/repos  # one repo folder per line
 AGENT=${REX_WS_AGENT:-claude}
+# Workspace tabs are labeled "⎇ name", or "⎇ name · PR#123 open", to set them
+# apart from your own tabs.
+TAB_MARK='⎇'
 REFRESH_SECONDS=${REX_WS_REFRESH_SECONDS:-60}
 
 mkdir -p "$STATE_DIR"
@@ -338,10 +341,10 @@ open_workspace() { # repo name path command...
   set -- "${cmd[@]}"
   sid=$(repo_session "$repo")
   if [[ -n $sid ]]; then
-    json=$(rex window new -s "$sid" "$name" -c "$dir" --json -- "$@") || return 1
+    json=$(rex window new -s "$sid" "$TAB_MARK $name" -c "$dir" --json -- "$@") || return 1
     wid=$(jq -r .window_id <<<"$json")
   else
-    json=$(rex new "${repo:t}" --window "$name" -c "$dir" --json -- "$@") || return 1
+    json=$(rex new "${repo:t}" --window "$TAB_MARK $name" -c "$dir" --json -- "$@") || return 1
     sid=$(jq -r .session_id <<<"$json")
     wid=$(jq -r '.initial_windows[0].window_id' <<<"$json")
     set_repo_session "$repo" "$sid"
@@ -798,7 +801,7 @@ cmd_refresh() {
     local dir=$(jq -r .path "$f") branch
     branch=$(current_branch "$dir"); [[ -n $branch ]] || branch=$(jq -r .branch "$f")
     local badge=$(pr_badge "$dir" "$branch")
-    local want=$name; [[ -n $badge ]] && want="$name · $badge"
+    local want="$TAB_MARK $name"; [[ -n $badge ]] && want+=" · $badge"
     [[ $current == $want ]] || rex window rename -s "$sid" "$wid" "$want" >/dev/null 2>&1 || true
   done
 }
@@ -817,7 +820,7 @@ migrate() {
       set_repo_session "$repo" "$sid"
       rex session rename "$sid" "${repo:t}" >/dev/null 2>&1
     fi
-    rex window rename -s "$sid" "$wid" "$name" >/dev/null 2>&1
+    rex window rename -s "$sid" "$wid" "$TAB_MARK $name" >/dev/null 2>&1
     state_write "$f" "$(jq --arg wid "$wid" '.window_id=$wid' "$f")"
   done
 }
@@ -981,7 +984,7 @@ snapshot_once() {
       conv=$(pane_conversation ${(z)agent} "$cwd")
       [[ -n $conv ]] || continue
       tab=$(jq -r --arg b "$bid" '.windows[] | select([.layers[].blocks[].block_id] | index($b)) | .label' <<<"$view")
-      panes+=$(jq -nc --arg sid "$sid" --arg bid "$bid" --arg where "$label / ${tab%% · *}" --arg cwd "$cwd" --arg conv "$conv" --arg agent "${agent%% *}" \
+      panes+=$(jq -nc --arg sid "$sid" --arg bid "$bid" --arg where "$label / ${${tab%% · *}#$TAB_MARK }" --arg cwd "$cwd" --arg conv "$conv" --arg agent "${agent%% *}" \
         '{session_id: $sid, block_id: $bid, where: $where, cwd: $cwd, agent: $agent, conversation: $conv}')
     done
   done
