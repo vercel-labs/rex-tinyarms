@@ -45,11 +45,26 @@ The repo picker and the Restore list take arrow keys, clicks (double-click to pi
 
 Agent status (working, waiting, done) comes from Rex itself: Claude Code reports it, and Rex shows it in tabs, the Activity sidebar and notifications.
 
+## Agents
+
+New Workspace asks which coding agent to start. The list lives in `~/.config/rex-ws/agents.conf`, created with these defaults on first use. Edit it to reorder, remove or add agents:
+
+```
+# name       | start  | resume, {id} is the session | continue the folder's latest session
+Claude Code  | claude | claude --resume {id}        | claude --continue
+Codex        | codex  | codex resume {id}           | codex resume --last
+pi           | pi     | pi --session {id}           | pi --continue
+fx           | fx     | fx session resume {id}      | fx session resume last
+System shell |        |                             |
+```
+
+The first agent is the default. With only one agent configured, New skips the question, and `rex-ws new REPO NAME --agent NAME` picks one from the CLI. An empty start command opens a plain shell. Restore brings a workspace's agent back with its continue command.
+
 ## Agents resume after a restart
 
-Rex brings your sessions, tabs and panes back after a server restart, in their folders, but every pane comes back as a fresh shell. rex-ws remembers which panes were running a coding agent (Claude Code or fx), and which session each was running, and saves that after every change.
+Rex brings your sessions, tabs and panes back after a server restart, in their folders, but every pane comes back as a fresh shell. rex-ws remembers which panes were running one of your agents, and which session each was running, and saves that after every change.
 
-After a restart, a popup lists those panes and asks whether to resume them. rex-ws only types `claude --resume <id>` or `fx session resume <id>` into a pane that is in the same folder as before and sitting at a shell, so nothing goes into a pane that's busy or now holds something else. Each session is resumed in one pane only. A pane's session comes from the agent's command line, or else is the newest one for its folder. If you answer No, `rex-ws revive` resumes them later. The list lives in `~/rex-workspaces/.rex-ws/snapshot.json`. Sessions named `rexws-test-*` aren't saved.
+After a restart, a popup lists those panes and asks whether to resume them. rex-ws only types the agent's resume command (or its continue command, when no session id is known) into a pane that is in the same folder as before and sitting at a shell, so nothing goes into a pane that's busy or now holds something else. Each session is resumed in one pane only. A pane's session id is read from the agent's command line, using the word before `{id}` in its resume command. If you answer No, `rex-ws revive` resumes them later. The list lives in `~/rex-workspaces/.rex-ws/snapshot.json`. Sessions named `rexws-test-*` aren't saved.
 
 ## Closing tabs
 
@@ -75,7 +90,7 @@ If any check fails or can't run, the folder is kept and the workspace is marked 
 | `guard_close` | `false` | Protect cmd+w and alt+cmd+w, as above |
 | `background` | `true` | `false` turns off PR labels and closed-tab handling |
 
-Environment variables for the CLI: `REX_WS_HOME`, and `REX_WS_AGENT` (default `claude`) for the command a new workspace starts.
+Environment variables for the CLI: `REX_WS_HOME`, and `REX_WS_AGENTS_FILE` for another agents file.
 
 ## Uninstall
 

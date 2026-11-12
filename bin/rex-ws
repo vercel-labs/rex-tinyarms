@@ -1,7 +1,7 @@
 #!/bin/zsh
 # rex-ws: Conductor-style git worktree workspaces for Rex.
 #
-#   rex-ws new [REPO] [NAME]         create a worktree off the latest origin default branch and open it in Rex
+#   rex-ws new [REPO] [NAME] [--agent NAME]   create a worktree off the latest origin/main and open an agent in it
 #   rex-ws archive [NAME] [--yes]    WIP-commit unsaved work, remove the worktree (keeping the branch), close the session
 #   rex-ws restore [NAME]            recreate the worktree and resume Claude's conversation
 #   rex-ws list                      list workspaces (active, closed with unsaved work, or archived)
@@ -15,7 +15,7 @@
 #
 # Settings (environment):
 #   REX_WS_HOME   where worktrees live (default ~/rex-workspaces)
-#   REX_WS_AGENT  command started in a new workspace (default claude)
+#   REX_WS_AGENTS_FILE  the agents New Workspace offers (default ~/.config/rex-ws/agents.conf)
 
 SELF=${0:A}
 emulate -L zsh
@@ -35,7 +35,6 @@ fi
 WS_HOME=${REX_WS_HOME:-$HOME/rex-workspaces}
 STATE_DIR=$WS_HOME/.rex-ws
 REPOS_FILE=$STATE_DIR/repos  # one repo folder per line
-AGENT=${REX_WS_AGENT:-claude}
 # Workspace tabs are labeled "⎇ name", or "⎇ name · PR#123 open", to set them
 # apart from your own tabs.
 TAB_MARK='⎇'
@@ -384,28 +383,7 @@ select_session() { # session_id window_id name
     info "Opened '$3' in the Rex sidebar."
 }
 
-# ---------- agent conversations ----------
-# Claude Code keeps each conversation as ~/.claude/projects/<folder>/<id>.jsonl,
-# where <folder> is the workspace path with "/" and "." turned into "-".
-
-CLAUDE_PROJECTS=${REX_WS_CLAUDE_PROJECTS:-$HOME/.claude/projects}
-
-agent_is_claude() {
-  local -a words=( ${(z)AGENT} )
-  [[ ${words[1]:t} == claude ]]
-}
-
-# The id of the newest conversation in dir, or nothing.
-latest_conversation() { # dir
-  # Claude keys by the folder it ran in, which may be the resolved path
-  # (/tmp is /private/tmp), so look under both spellings.
-  local real=${1:A}
-  local -a files=( $CLAUDE_PROJECTS/${1//[\/.]/-}/*.jsonl(N.om) $CLAUDE_PROJECTS/${real//[\/.]/-}/*.jsonl(N.om) )
-  files=( ${(u)files} )
-  (( ${#files} )) && print -- ${files[1]:t:r}
-  return 0
-}
-
+# ---------- branches ----------
 # The branch a workspace's folder is on now. Agents often switch or rename the
 # branch, so this, not the name given at New, is what Archive keeps and
 # Restore checks out. Empty for a detached HEAD or a missing folder.
@@ -421,23 +399,69 @@ record_branch() { # statefile
   return 0
 }
 
-# Remember which conversation was running, so Restore resumes that one.
-record_conversation() { # statefile
-  agent_is_claude || return 0
-  local id=$(latest_conversation "$(jq -r .path "$1")")
-  [[ -n $id ]] && state_write "$1" "$(jq --arg id "$id" '.conversation_id=$id' "$1")"
-  return 0
+# ---------- agents ----------
+# The coding agents New Workspace offers, one per line in agents.conf:
+#
+#   name | start command | resume command with {id} | continue command
+#
+# "continue" resumes the latest session in the current folder; it's used when
+# a session's id isn't known. An empty start command opens a plain shell.
+
+AGENTS_FILE=${REX_WS_AGENTS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/rex-ws/agents.conf}
+
+default_agents() {
+  cat <<'CONF'
+# Agents offered by New Workspace, in this order.
+#   name | start command | resume command, {id} is the session | continue the folder's latest session
+Claude Code  | claude | claude --resume {id}    | claude --continue
+Codex        | codex  | codex resume {id}       | codex resume --last
+pi           | pi     | pi --session {id}       | pi --continue
+fx           | fx     | fx session resume {id}  | fx session resume last
+System shell |        |                         |
+CONF
 }
 
-# The command that brings the agent back: the recorded conversation, else the
-# folder's latest one, else a fresh agent.
-resume_command() { # statefile
-  local dir=$(jq -r .path "$1") id=$(jq -r '.conversation_id // empty' "$1")
-  if ! agent_is_claude; then print -r -- "$AGENT"; return; fi
-  local proj=$CLAUDE_PROJECTS/${dir//[\/.]/-}
-  if [[ -n $id && -f $proj/$id.jsonl ]]; then print -r -- "$AGENT --resume $id"
-  elif [[ -n $(latest_conversation "$dir") ]]; then print -r -- "$AGENT --continue"
-  else print -r -- "$AGENT"; fi
+# The configured agents, as "name<TAB>start<TAB>resume<TAB>continue" lines.
+agents() {
+  setopt local_options extended_glob
+  if [[ ! -f $AGENTS_FILE ]]; then mkdir -p "${AGENTS_FILE:h}" && default_agents > "$AGENTS_FILE"; fi
+  local line f
+  local -a fields
+  while IFS= read -r line; do
+    [[ $line == [[:space:]]#(\#*|) ]] && continue
+    fields=( "${(@s:|:)line}" )
+    for (( f = 1; f <= 4; f++ )); do fields[f]=${${fields[f]:-}##[[:space:]]#}; fields[f]=${fields[f]%%[[:space:]]#}; done
+    print -r -- "${fields[1]}"$'\t'"${fields[2]}"$'\t'"${fields[3]}"$'\t'"${fields[4]}"
+  done < "$AGENTS_FILE"
+}
+
+agent_field() { # name n (2 start, 3 resume, 4 continue)
+  agents | awk -F'\t' -v n="$1" -v f="$2" '$1 == n { print $f; exit }'
+}
+
+# The program name an agent runs as: its start command's first word.
+agent_program() { local -a w=( ${(z)1} ); print -- ${w[1]:t} }
+
+# Choose an agent: by name, or with the picker when there are several.
+pick_agent() { # [name]
+  local -a names=( ${(f)"$(agents | cut -f1)"} )
+  (( ${#names} )) || die "no agents in $AGENTS_FILE"
+  if [[ -n ${1:-} ]]; then (( ${names[(Ie)$1]} )) || die "no agent named '$1' in $AGENTS_FILE"; print -- "$1"; return; fi
+  (( ${#names} == 1 )) && { print -- $names[1]; return }
+  local out chosen n
+  out=$(for n in $names; do print -r -- "$n"$'\t'"$n"; done | fzf_pick "Agent for this workspace: ↑↓ or click, Enter to pick.") || die "cancelled"
+  chosen=""; [[ $out == *$'\n'* ]] && chosen=${out#*$'\n'}
+  [[ -n $chosen ]] || die "no agent chosen"
+  print -- "$chosen"
+}
+
+# The command that brings an agent back in a folder: the session by id if
+# known, else the folder's latest session, else a fresh start.
+agent_resume_command() { # name [id]
+  local resume=$(agent_field "$1" 3) cont=$(agent_field "$1" 4)
+  if [[ -n ${2:-} && -n $resume ]]; then print -r -- "${resume//\{id\}/$2}"
+  elif [[ -n $cont ]]; then print -r -- "$cont"
+  else agent_field "$1" 2; fi
 }
 
 # ---------- closed tabs ----------
@@ -546,7 +570,6 @@ reconcile_once() {
     local name=$(jq -r .name "$f") dir=$(jq -r .path "$f") repo=$(jq -r .repo "$f")
     local tab=$(tab_state "$sid" "$wid")
     if [[ $tab != gone ]]; then log_decision "$name: tab $tab on recheck, left alone"; continue; fi
-    record_conversation "$f"
     record_branch "$f"
     local now=$(date -u +%FT%TZ) use=idle saved=clean
     if [[ -d $dir ]]; then use=$(dir_use "$dir"); saved=$(dir_saved "$dir" "$f"); fi
@@ -633,6 +656,12 @@ session_exists() { # session_id
 # ---------- commands ----------
 
 cmd_new() {
+  local agent_choice="" a
+  local -a pos=()
+  while (( $# )); do
+    case $1 in --agent) agent_choice=${2:-}; shift 2 ;; --agent=*) agent_choice=${1#*=}; shift ;; *) pos+=$1; shift ;; esac
+  done
+  set -- "${pos[@]}"
   local repo=${1:-} name=${2:-}
   if [[ -z $repo ]]; then
     repo=$(pick_repo) || return 1
@@ -656,6 +685,7 @@ cmd_new() {
   [[ -e $sf ]] && die "a workspace named '$name' already exists for ${repo:t} (archived? try 'rex-ws restore $name')"
   git -C "$repo" show-ref --verify --quiet "refs/heads/$name" && die "branch '$name' already exists in ${repo:t}"
 
+  local agent; agent=$(pick_agent "$agent_choice") || return 1
   local base; base=$(default_branch "$repo") || return 1
   info "Fetching origin/$base for ${repo:t}…"
   fetch_base "$repo" "$base" || return 1
@@ -665,11 +695,11 @@ cmd_new() {
   start_spare "$repo"
 
   local opened sid wid
-  opened=$(open_workspace "$repo" "$name" "$dir" ${(z)AGENT}) || die "couldn't open a Rex tab"
+  opened=$(open_workspace "$repo" "$name" "$dir" ${(z)"$(agent_field "$agent" 2)"}) || die "couldn't open a Rex tab"
   sid=${opened% *} wid=${opened#* }
   state_write "$sf" "$(jq -n --arg name "$name" --arg repo "$repo" --arg path "$dir" --arg base "$base" \
-    --arg sid "$sid" --arg wid "$wid" --arg now "$(date -u +%FT%TZ)" \
-    '{name:$name, repo:$repo, path:$path, branch:$name, base:$base, session_id:$sid, window_id:$wid, status:"active", created_at:$now, archived_at:null}')"
+    --arg sid "$sid" --arg wid "$wid" --arg agent "$agent" --arg now "$(date -u +%FT%TZ)" \
+    '{name:$name, repo:$repo, path:$path, branch:$name, base:$base, agent:$agent, session_id:$sid, window_id:$wid, status:"active", created_at:$now, archived_at:null}')"
   info "Created $name from origin/$base at ${dir/#$HOME/~}"
   select_session "$sid" "$wid" "$name"
 }
@@ -718,7 +748,6 @@ cmd_archive() {
   fi
   git -C "$repo" worktree prune
   local wid=$(jq -r '.window_id // empty' "$sf")
-  record_conversation "$sf"
   state_write "$sf" "$(jq --arg now "$(date -u +%FT%TZ)" '.status="archived" | .archived_at=$now | .session_id=null | .window_id=null' "$sf")"
   info "Archived '$ws_name'. Branch '$(jq -r .branch "$sf")' is kept. Restore with: rex-ws restore $ws_name"
   close_workspace "$sid" "$wid"
@@ -755,9 +784,9 @@ cmd_restore() {
     start_spare "$repo"
   fi
   local sid
-  # Claude keys conversations by folder, and the worktree is back at the same path.
+  # Agents keep sessions per folder, and the worktree is back at the same path.
   local opened wid
-  local agent_cmd=$(resume_command "$sf")
+  local agent_cmd=$(agent_resume_command "$(jq -r '.agent // "Claude Code"' "$sf")")
   opened=$(open_workspace "$repo" "$ws_name" "$dir" ${(z)agent_cmd}) || die "couldn't open a Rex tab"
   sid=${opened% *} wid=${opened#* }
   state_write "$sf" "$(jq --arg sid "$sid" --arg wid "$wid" '.status="active" | .archived_at=null | .session_id=$sid | .window_id=$wid' "$sf")"
@@ -915,47 +944,37 @@ session_saved() { # label
   else [[ $1 != rexws-test-* ]]; fi
 }
 
-# The session an agent in a pane is running: the id on its command line if
-# there is one, else the newest session in its folder.
-pane_conversation() { # kind pid cwd
-  local -a args=( ${(z)"$(ps -o args= -p "$2" 2>/dev/null)"} ) i
-  for (( i = 1; i < ${#args}; i++ )); do
-    case $1 in
-      claude) [[ ${args[i]} == (--resume|-r) && ${args[i+1]} != -* ]] && { print -- ${args[i+1]}; return 0 } ;;
-      fx)     [[ ${args[i]} == (resume|--id|--resume) && ${args[i+1]} != (-*|last) ]] && { print -- ${args[i+1]}; return 0 } ;;
-    esac
-  done
-  case $1 in
-    claude) latest_conversation "$3" ;;
-    fx) latest_fx_session "$3" ;;
-  esac
-}
-
-# fx keeps sessions per workspace; the newest one whose workspace holds dir.
-latest_fx_session() { # dir
-  local real=${1:A}
-  command ${REX_WS_FX:-fx} sessions --all --json --limit 100 2>/dev/null |
-    jq -r --arg d "$real" '[.sessions[]? | select(.workspace_root as $w | $d == $w or ($d | startswith($w + "/")))]
-                           | max_by(.updated_at_ms) | .id // empty'
-}
-
-# The command that resumes a saved agent session.
-resume_line() { # kind id
-  case $1 in
-    fx) print -r -- "${REX_WS_FX:-fx} session resume $2" ;;
-    *)  print -r -- "$AGENT --resume $2" ;;
-  esac
-}
-
-# The coding agent running in a pane, as "kind pid" (kind is claude or fx):
-# the pane's foreground process itself, or one or two levels below it
-# (workspace tabs run the agent under a small wrapper that keeps the tab open).
+# The configured agent running in a pane, as "pid<TAB>name": the pane's process
+# or one or two levels below it (workspace tabs run the agent under a small
+# wrapper). An agent counts if its program is the command, or comes right
+# after a "--" (launchers such as `sbx exec ... -- entrypoint pi`).
 agent_in_pane() { # pid
-  local p c
+  local -A programs=()
+  local n st
+  while IFS=$'\t' read -r n st _; do [[ -n $st ]] && programs[$(agent_program "$st")]=$n; done < <(agents)
+  local p c k
   for p in $1 ${(f)"$(pgrep -P $1 2>/dev/null)"} ${(f)"$(for c in ${(f)"$(pgrep -P $1 2>/dev/null)"}; do pgrep -P $c 2>/dev/null; done)"}; do
     [[ -n $p ]] || continue
     local -a args=( ${(z)"$(ps -o args= -p $p 2>/dev/null)"} )
-    [[ ${args[1]:t} == (claude|fx) ]] && { print -- "${args[1]:t} $p"; return 0 }
+    local -a cands=( ${args[1]:t} )
+    k=${args[(ie)--]}; (( k <= ${#args} )) && cands+=( ${${args[k+1]:-}:t} ${${args[k+2]:-}:t} )
+    for c in $cands; do
+      [[ -n ${programs[$c]:-} ]] && { print -r -- "$p"$'\t'"${programs[$c]}"; return 0 }
+    done
+  done
+  return 0
+}
+
+# The session id on an agent's command line: the word after the one that
+# precedes {id} in its resume command (e.g. --resume, resume, --session).
+session_from_args() { # pid name
+  local resume=$(agent_field "$2" 3)
+  local -a tmpl=( ${(z)resume} ) args=( ${(z)"$(ps -o args= -p "$1" 2>/dev/null)"} )
+  local k=${tmpl[(ie){id}]}
+  (( k > 1 && k <= ${#tmpl} )) || return 0
+  local flag=${tmpl[k-1]} i
+  for (( i = 1; i < ${#args}; i++ )); do
+    [[ ${args[i]} == $flag && ${args[i+1]} != (-*|last) ]] && { print -- ${args[i+1]}; return 0 }
   done
   return 0
 }
@@ -981,11 +1000,10 @@ snapshot_once() {
       agent=$(agent_in_pane "$(jq -r .foreground.pid <<<"$info")")
       [[ -n $agent ]] || continue
       cwd=$(jq -r '.foreground.cwd // .ancestors[0].cwd // empty' <<<"$info")
-      conv=$(pane_conversation ${(z)agent} "$cwd")
-      [[ -n $conv ]] || continue
+      conv=$(session_from_args "${agent%%$'\t'*}" "${agent#*$'\t'}")
       tab=$(jq -r --arg b "$bid" '.windows[] | select([.layers[].blocks[].block_id] | index($b)) | .label' <<<"$view")
-      panes+=$(jq -nc --arg sid "$sid" --arg bid "$bid" --arg where "$label / ${${tab%% · *}#$TAB_MARK }" --arg cwd "$cwd" --arg conv "$conv" --arg agent "${agent%% *}" \
-        '{session_id: $sid, block_id: $bid, where: $where, cwd: $cwd, agent: $agent, conversation: $conv}')
+      panes+=$(jq -nc --arg sid "$sid" --arg bid "$bid" --arg where "$label / ${${tab%% · *}#$TAB_MARK }" --arg cwd "$cwd" --arg conv "$conv" --arg agent "${agent#*$'\t'}" \
+        '{session_id: $sid, block_id: $bid, where: $where, cwd: $cwd, agent: $agent, conversation: (if $conv == "" then null else $conv end)}')
     done
   done
   local json; json=$(jq -n --arg inst "$inst" --arg now "$(date -u +%FT%TZ)" '{instance: $inst, saved_at: $now, panes: $ARGS.positional | map(fromjson)}' --args -- $panes)
@@ -1005,9 +1023,12 @@ cmd_revive() { # [file]
   for (( i = 0; i < n; i++ )); do
     local p=$(jq -c ".panes[$i]" "$file")
     local sid=$(jq -r .session_id <<<"$p") bid=$(jq -r .block_id <<<"$p") where=$(jq -r .where <<<"$p")
-    local conv=$(jq -r .conversation <<<"$p") cwd=$(jq -r .cwd <<<"$p") agent=$(jq -r '.agent // "claude"' <<<"$p")
-    local key="$agent $conv" name=${${agent/claude/Claude}}
-    # Two panes can map to one session (a guess from the folder); open it once.
+    local conv=$(jq -r '.conversation // empty' <<<"$p") cwd=$(jq -r .cwd <<<"$p") agent=$(jq -r '.agent // "Claude Code"' <<<"$p")
+    [[ $agent == claude ]] && agent="Claude Code"   # saved before agents were configurable
+    [[ $agent == fx ]] && agent=fx
+    # Without an id, an agent resumes its folder's latest session; key on that.
+    local key="$agent ${conv:-latest in ${cwd:A}}"
+    # Two panes can map to one session; open it once.
     [[ -n ${done_convs[$key]:-} ]] && { info "Skipped $where: that session is resumed in ${done_convs[$key]}."; continue; }
     local info; info=$(rex block call -s "$sid" -b "$bid" process '{}' 2>/dev/null) ||
       { info "Skipped $where: the pane is gone."; continue; }
@@ -1015,8 +1036,10 @@ cmd_revive() { # [file]
     [[ ${now:A} == ${cwd:A} ]] || { info "Skipped $where: it's in a different folder now."; continue; }
     [[ $(jq -r '.foreground.argv0 // "" | split("/") | last | ltrimstr("-")' <<<"$info") == (zsh|bash|fish|sh) ]] ||
       { info "Skipped $where: something is running there."; continue; }
-    rex send -s "$sid" -b "$bid" -- "$(resume_line $agent $conv)"$'\r' >/dev/null
-    info "Resumed $name in $where"; resumed=$(( resumed + 1 )); done_convs[$key]=$where
+    local line=$(agent_resume_command "$agent" "$conv")
+    [[ -n $line ]] || { info "Skipped $where: $agent has no resume command."; continue; }
+    rex send -s "$sid" -b "$bid" -- "$line"$'\r' >/dev/null
+    info "Resumed $agent in $where"; resumed=$(( resumed + 1 )); done_convs[$key]=$where
   done
   info "Resumed $resumed of $n."
   [[ $file == $REVIVE || $file == $DECLINED ]] && rm -f "$file"
@@ -1050,7 +1073,7 @@ cmd_revive_ui() {
   [[ -f $REVIVE ]] || { info "Nothing to resume."; return 0; }
   local n=$(jq '.panes | length' "$REVIVE")
   print -- "Rex restarted. Coding agents were running in these panes (saved $(jq -r '.saved_at | sub("T"; " ") | sub("Z"; " UTC")' "$REVIVE")):\n"
-  jq -r '.panes[] | "  \(.where)  (\(.agent // "claude"))"' "$REVIVE"
+  jq -r '.panes[] | "  \(.where)  (\(.agent // "Claude Code"))"' "$REVIVE"
   print -n -- "\nResume them in all $n? [Y/n] "
   local reply; read -r reply
   if [[ $reply == [nN]* ]]; then

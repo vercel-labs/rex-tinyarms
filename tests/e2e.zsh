@@ -10,7 +10,7 @@ setopt no_unset pipe_fail
 
 W=${0:A:h:h}/bin/rex-ws
 T=$(mktemp -d /tmp/rexws-e2e.XXXX)
-ENV=(REX_WS_HOME=$T/ws REX_WS_AGENT=zsh REX_WS_CONFIRM_SECONDS=1 REX_WS_ONLY_SESSIONS=rexws-test-snap GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false)
+ENV=(REX_WS_HOME=$T/ws REX_WS_AGENTS_FILE=$T/agents.conf REX_WS_CONFIRM_SECONDS=1 REX_WS_ONLY_SESSIONS=rexws-test-snap GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false)
 export $ENV
 typeset -a TEST_SESSIONS
 integer pass=0 fail=0
@@ -83,6 +83,7 @@ push_commit() { # repo msg: a new commit on origin/main, made from a scratch clo
 no_bad_output() { ! screen | grep -qE 'r=/|fatal:|unrecognized|no such|parameter not set' }
 
 mkdir -p $T/src
+print -r -- "Shell | zsh | | " > $T/agents.conf   # one agent: New skips the picker
 mkrepo alpha; mkrepo beta; mkrepo gamma
 $W events >/dev/null 2>&1 &   # follow Rex's close events, as workspaces.lua does
 EVENTS=$!
@@ -359,37 +360,39 @@ for i in {1..60}; do [[ $(st zeta--z4 status) == archived ]] && break; sleep 0.5
 check "watcher alone archives a closed tab" test "$(st zeta--z4 status)" = archived
 kill $WATCH 2>/dev/null; pkill -f "rex-ws watch" -P $$ 2>/dev/null
 
-# 19. Restore resumes the agent's own conversation. A stand-in "claude" records
-#     the arguments it was started with.
-mkdir -p $T/agentbin $T/claude-projects
-print -l '#!/bin/sh' "print_args() { echo \"\$*\" > $T/agent-args; }" 'print_args "$@"' 'exec sleep 300' > $T/agentbin/claude
+# 19. Picking the agent at New, and Restore bringing it back. A stand-in
+#     "claude" records the arguments it was started with.
+mkdir -p $T/agentbin
+print -l '#!/bin/sh' "echo \"\$*\" > $T/agent-args" 'exec sleep 300' > $T/agentbin/claude
 chmod +x $T/agentbin/claude
-export REX_WS_CLAUDE_PROJECTS=$T/claude-projects
 agent_args() { local i; for i in {1..40}; do [[ -f $T/agent-args ]] && { cat $T/agent-args; return }; sleep 0.25; done; print "(agent never started)" }
+print -l "Claude Code | $T/agentbin/claude | $T/agentbin/claude --resume {id} | $T/agentbin/claude --continue" \
+         "Plain shell |  |  | " > $T/agents-two.conf
 mkrepo eta; $W repo add $T/src/eta 2>/dev/null; wait_spare eta
+ENV_SAVED=( $ENV ); ENV=( ${ENV:#REX_WS_AGENTS_FILE=*} REX_WS_AGENTS_FILE=$T/agents-two.conf )
 rm -f $T/agent-args
-REX_WS_AGENT=$T/agentbin/claude $W new eta w1 >/dev/null 2>&1
-check "new starts a fresh agent"            test "$(agent_args)" = ""
-PROJ=$T/claude-projects/${${T:A}//[\/.]/-}-ws-eta-w1
-[[ -d $PROJ ]] || PROJ=$T/claude-projects/${T//[\/.]/-}-ws-eta-w1
-mkdir -p $PROJ; print '{}' > $PROJ/older.jsonl; sleep 1; print '{}' > $PROJ/running.jsonl
-REX_WS_AGENT=$T/agentbin/claude $W archive w1 --yes >/dev/null 2>&1
-check "archive records the running one"     test "$(st eta--w1 conversation_id)" = running
-sleep 1; touch $PROJ/older.jsonl   # another conversation used later must not win
+ui t19 $T new
+expect "Repo for the new workspace" >/dev/null; pick "^eta"   # not beta
+expect "Workspace name for eta:" >/dev/null; type_line "w1"
+check "New asks which agent"                expect "Agent for this workspace"
+check "and lists the configured ones"       expect "Plain shell"
+pick ""
+check "the first is the default"            expect "Created w1"
+check "the agent is remembered"             test "$(st eta--w1 agent)" = "Claude Code"
+check "it starts fresh"                     test "$(agent_args)" = ""
+REX_WS_AGENTS_FILE=$T/agents-two.conf $W new eta w2 --agent "Plain shell" >/dev/null 2>&1
+check "--agent picks one without asking"    test "$(st eta--w2 agent)" = "Plain shell"
+W2B=$(rex window ls -s $(st eta--w2 session_id) --json | jq -r --arg w $(st eta--w2 window_id) '.windows[] | select(.window_id==$w) | .focused_block_id')
+sleep 1
+check "a plain shell agent opens a shell"   eval '[[ $(rex block call -s $(st eta--w2 session_id) -b $W2B process "{}" | jq -r ".foreground.argv0 | split(\"/\") | last | ltrimstr(\"-\")") == zsh ]]'
+check "an unknown agent is refused"         eval '! REX_WS_AGENTS_FILE=$T/agents-two.conf $W new eta w3 --agent Nope >/dev/null 2>&1'
+REX_WS_AGENTS_FILE=$T/agents-two.conf $W archive w1 --yes >/dev/null 2>&1
 rm -f $T/agent-args
-REX_WS_AGENT=$T/agentbin/claude $W restore w1 >/dev/null 2>&1
-check "restore resumes that exact one"      test "$(agent_args)" = "--resume running"
-REX_WS_AGENT=$T/agentbin/claude $W archive w1 --yes >/dev/null 2>&1
-jq '.conversation_id="vanished"' $T/ws/.rex-ws/eta--w1.json > $T/x.json && mv $T/x.json $T/ws/.rex-ws/eta--w1.json
-rm -f $T/agent-args
-REX_WS_AGENT=$T/agentbin/claude $W restore w1 >/dev/null 2>&1
-check "missing one: continue the latest"    test "$(agent_args)" = "--continue"
-REX_WS_AGENT=$T/agentbin/claude $W archive w1 --yes >/dev/null 2>&1
-rm -rf $PROJ; jq 'del(.conversation_id)' $T/ws/.rex-ws/eta--w1.json > $T/x.json && mv $T/x.json $T/ws/.rex-ws/eta--w1.json
-rm -f $T/agent-args
-REX_WS_AGENT=$T/agentbin/claude $W restore w1 >/dev/null 2>&1
-check "no conversations: fresh agent"       test "$(agent_args)" = ""
-REX_WS_AGENT=$T/agentbin/claude $W archive w1 --yes >/dev/null 2>&1
+REX_WS_AGENTS_FILE=$T/agents-two.conf $W restore w1 >/dev/null 2>&1
+check "restore continues the folder's latest" test "$(agent_args)" = "--continue"
+REX_WS_AGENTS_FILE=$T/agents-two.conf $W archive w1 --yes >/dev/null 2>&1
+REX_WS_AGENTS_FILE=$T/agents-two.conf $W archive w2 --yes >/dev/null 2>&1
+ENV=( $ENV_SAVED )
 
 # 20. Agents switch branches. The PR badge, Archive and Restore follow the
 #     folder's current branch, not the name given at New.
@@ -411,7 +414,8 @@ $W archive t1 --yes >/dev/null 2>&1
 # 21. When the agent exits (Ctrl-C, /exit, a crash), the tab stays open with a
 #     shell in the workspace; only the user closes it.
 mkrepo iota; $W repo add $T/src/iota 2>/dev/null; wait_spare iota
-REX_WS_AGENT=true $W new iota quits >/dev/null 2>&1   # "true" exits at once
+print -r -- "Quitter | true | | " > $T/agents-quit.conf   # "true" exits at once
+REX_WS_AGENTS_FILE=$T/agents-quit.conf $W new iota quits >/dev/null 2>&1
 sleep 3
 IOTA=$(st iota--quits session_id)
 check "tab survives the agent exiting"      window_alive $IOTA $(st iota--quits window_id)
@@ -435,32 +439,31 @@ STUB=$T/agentbin2/claude
 # A stand-in fx: answers `fx sessions --all --json` like the real one, and
 # otherwise looks like fx running (logs its folder and arguments, then waits).
 mkdir -p $T/fxbin
-print -l '#!/bin/zsh' \
-  'if [[ $1 == sessions ]]; then' \
-  "  print -r -- '{\"kind\":\"sessions\",\"sessions\":[{\"id\":\"fx-old\",\"workspace_root\":\"${T:A}/src/beta\",\"updated_at_ms\":1},{\"id\":\"fx-sess\",\"workspace_root\":\"${T:A}/src/beta\",\"updated_at_ms\":2},{\"id\":\"fx-other\",\"workspace_root\":\"/elsewhere\",\"updated_at_ms\":3}]}'" \
-  '  exit 0' 'fi' \
-  "print -r -- \"fx|\${PWD:A}|\$*\" >> $T/agent-log" 'exec -a fx /usr/bin/perl -e "sleep" -- "$@"' > $T/fxbin/fx
+print -l '#!/bin/zsh' "print -r -- \"fx|\${PWD:A}|\$*\" >> $T/agent-log" 'exec -a fx /usr/bin/perl -e "sleep" -- "$@"' > $T/fxbin/fx
 chmod +x $T/fxbin/fx
-export REX_WS_FX=$T/fxbin/fx
+FXSTUB=$T/fxbin/fx
+print -l "Claude Code | $STUB | $STUB --resume {id} | $STUB --continue" \
+         "fx | $FXSTUB | $FXSTUB session resume {id} | $FXSTUB session resume last" > $T/agents-snap.conf
+export REX_WS_AGENTS_FILE=$T/agents-snap.conf
 SNAPREPO=rexws-test-snap-repo
 mkrepo $SNAPREPO; $W repo add $T/src/$SNAPREPO 2>/dev/null; wait_spare $SNAPREPO
-REX_WS_AGENT=$STUB $W new $SNAPREPO wsx >/dev/null 2>&1
-WSPROJ=$T/claude-projects/${${T:A}//[\/.]/-}-ws-$SNAPREPO-wsx; mkdir -p $WSPROJ; print '{}' > $WSPROJ/conv-ws.jsonl
+$W new $SNAPREPO wsx --agent "Claude Code" >/dev/null 2>&1
 # A plain session: one pane running Claude from its shell, one idle shell.
 PLAIN=$(rex new rexws-test-snap-plain -c $T/src/alpha --json | jq -r .session_id)
 PB=$(rex block ls -s $PLAIN --json | jq -r '.blocks[0].block_id')
 IDLE=$(rex split -s $PLAIN -b $PB --split=right --focus=false --json | jq -r '.block_ids[0]')
 FXB=$(rex split -s $PLAIN -b $PB --split=below --focus=false --json | jq -r '.block_ids[0]')
 sleep 1; rex send -s $PLAIN -b $PB -- "$STUB --resume conv-plain"$'\r'
-rex send -s $PLAIN -b $FXB -- "cd $T/src/beta && $REX_WS_FX --resume"$'\r'
+rex send -s $PLAIN -b $FXB -- "cd $T/src/beta && $FXSTUB --resume"$'\r'
 sleep 2
 $W snapshot
 SNAP=$T/ws/.rex-ws/snapshot.json
 check "save lists the panes running agents" test "$(jq '.panes | length' $SNAP)" = 3
 check "with each pane's conversation"       eval '[[ $(jq -r ".panes[] | select(.block_id==\"$PB\") | .conversation" $SNAP) == conv-plain ]]'
-check "including under the tab wrapper"     eval '[[ $(jq -r ".panes[] | select(.where==\"$SNAPREPO / wsx\") | .conversation" $SNAP) == conv-ws ]]'
+check "including under the tab wrapper"     eval '[[ $(jq -r ".panes[] | select(.where==\"$SNAPREPO / wsx\") | .agent" $SNAP) == "Claude Code" ]]'
+check "without an id there, none is saved"  eval '[[ $(jq -r ".panes[] | select(.where==\"$SNAPREPO / wsx\") | .conversation" $SNAP) == null ]]'
 check "fx is recognized"                    eval '[[ $(jq -r ".panes[] | select(.block_id==\"$FXB\") | .agent" $SNAP) == fx ]]'
-check "with its folder's newest session"    eval '[[ $(jq -r ".panes[] | select(.block_id==\"$FXB\") | .conversation" $SNAP) == fx-sess ]]'
+check "its start had no session id"        eval '[[ $(jq -r ".panes[] | select(.block_id==\"$FXB\") | .conversation" $SNAP) == null ]]'
 check "idle shells aren't listed"           eval '! jq -e ".panes[] | select(.block_id==\"$IDLE\")" $SNAP >/dev/null'
 
 # A restart leaves the same panes as shells: stop the stand-ins.
@@ -472,7 +475,7 @@ simulate_restart() {
 }
 revive_popup() {
   HOST=$(rex new rexws-test-host --json | jq -r .session_id); TEST_SESSIONS+=$HOST; sleep 1
-  REX_WS_AGENT=$STUB REX_WS_PROMPT_SESSION=$HOST $W revive-prompt
+  REX_WS_PROMPT_SESSION=$HOST $W revive-prompt
   S=$HOST; B=$(rex block ls -s $HOST --json | jq -r '.blocks[] | select(.label == "rex-ws revive") | .block_id')
 }
 simulate_restart
@@ -483,10 +486,10 @@ check "popup lists where Claude was"        expect "rexws-test-snap-plain / "
 check "including the workspace tab"         expect "$SNAPREPO / wsx"
 type_line "y"
 check "it resumes all three"                expect "Resumed 3 of 3."
-for i in {1..20}; do [[ $(grep -c "resume" $T/agent-log 2>/dev/null) -ge 3 ]] && break; sleep 0.5; done
+for i in {1..20}; do [[ $(wc -l < $T/agent-log 2>/dev/null) -ge 3 ]] && break; sleep 0.5; done
 check "in the plain pane, in its folder"    eval 'grep -q "/src/alpha|--resume conv-plain" $T/agent-log'
-check "and in the workspace tab"            eval 'grep -q "$SNAPREPO/wsx|--resume conv-ws" $T/agent-log'
-check "fx resumes its session"              eval 'grep -q "^fx|.*/src/beta|session resume fx-sess" $T/agent-log'
+check "the workspace tab continues latest"  eval 'grep -q "$SNAPREPO/wsx|--continue" $T/agent-log'
+check "fx continues its folder's latest"    eval 'grep -q "^fx|.*/src/beta|session resume last" $T/agent-log'
 check "the pending list is cleared"         test ! -f $T/ws/.rex-ws/revive.json
 
 # Safety: a pane in another folder, or busy, is skipped. Declining keeps the list.
@@ -499,10 +502,10 @@ revive_popup
 expect "Resume Claude" >/dev/null; type_line "n"
 check "declining explains how to resume"    expect "Run 'rex-ws revive'"
 check "declined list is kept"               test -f $T/ws/.rex-ws/revive.declined.json
-OUT=$(REX_WS_AGENT=$STUB $W revive 2>&1)
+OUT=$($W revive 2>&1)
 check "a moved pane is skipped"             eval '[[ $OUT == *"Skipped rexws-test-snap-plain / "*"different folder"* ]]'
 check "a busy pane is skipped"              eval '[[ $OUT == *"Skipped $SNAPREPO / wsx: something is running"* ]]'
-check "nothing was typed into them"         eval '! grep -qE "conv-plain|conv-ws" $T/agent-log'
+check "nothing was typed into them"         eval '! grep -qE "conv-plain|/wsx[|]" $T/agent-log'
 check "rex-ws revive clears what it used"   test ! -f $T/ws/.rex-ws/revive.declined.json
 rex send-key -s $(st $SNAPREPO--wsx session_id) -b $WB ctrl+c
 # The same conversation listed for two panes is resumed only once.
@@ -511,7 +514,7 @@ jq -n --arg s $PLAIN --arg b $PB --arg i $IDLE --arg cwd ${${T}:A}/src/alpha '{i
   {session_id: $s, block_id: $b, where: "first", cwd: $cwd, conversation: "conv-dup"},
   {session_id: $s, block_id: $i, where: "second", cwd: $cwd, conversation: "conv-dup"}]}' > $T/dup.json
 rex send -s $PLAIN -b $IDLE -- "cd $T/src/alpha"$'\r'; rex send -s $PLAIN -b $PB -- "cd $T/src/alpha"$'\r'; sleep 1
-OUT=$(REX_WS_AGENT=$STUB $W revive $T/dup.json 2>&1)
+OUT=$($W revive $T/dup.json 2>&1)
 check "a duplicate conversation opens once" eval '[[ $OUT == *"Skipped second: that session is resumed in first."* ]]'
 sleep 1
 check "only one pane got it"                test "$(grep -c conv-dup $T/agent-log)" = 1
