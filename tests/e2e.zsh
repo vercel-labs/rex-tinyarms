@@ -483,6 +483,7 @@ $W snapshot   # the first save on the "new" server notices the restart
 check "restart sets the old list aside"     test -f $T/ws/.rex-ws/revive.json
 revive_popup
 check "popup lists where Claude was"        expect "rexws-test-snap-plain / "
+check "popup flags itself as waiting"       eval '[[ $(rex block call -s $S -b $B program_status "{}" | jq -r "[.records[] | select(.state == \"blocked\")] | length") -ge 1 ]]'
 check "including the workspace tab"         expect "$SNAPREPO / wsx"
 type_line "y"
 check "it resumes all three"                expect "Resumed 3 of 3."
@@ -497,7 +498,11 @@ $W snapshot; simulate_restart
 rex send -s $PLAIN -b $PB -- "cd /"$'\r'            # the plain pane moved
 WB=$(rex window ls -s $(st $SNAPREPO--wsx session_id) --json | jq -r --arg w $(st $SNAPREPO--wsx window_id) '.windows[] | select(.window_id==$w) | .focused_block_id')
 rex send -s $(st $SNAPREPO--wsx session_id) -b $WB -- "sleep 300"$'\r'   # the workspace pane is busy
-sleep 1; $W snapshot
+sleep 1
+# A list still pending from an older restart is replaced by the newer one.
+print -r -- '{"instance":"ancient","saved_at":"2026-01-01T00:00:00Z","panes":[{"where":"stale"}]}' > $T/ws/.rex-ws/revive.json
+$W snapshot
+check "a newer restart replaces a stale list" test "$(jq -r .instance $T/ws/.rex-ws/revive.json)" = an-older-server
 revive_popup
 expect "Resume Claude" >/dev/null; type_line "n"
 check "declining explains how to resume"    expect "Run 'rex-ws revive'"
