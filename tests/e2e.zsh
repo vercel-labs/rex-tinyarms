@@ -110,7 +110,7 @@ TIP=$(push_commit alpha after-spare)
 
 # 2. The reported bug: a filter that matches nothing, then Enter for the default.
 ui t2 $T new
-check "picker lists repos"                  expect "Repo for the new workspace"
+check "picker lists repos"                  expect "New workspace: pick a repo"
 pick "on-call"
 check "no-match filter re-prompts"          expect "Nothing matches 'on-call'"
 pick ""
@@ -130,7 +130,7 @@ check "alpha session has 2 tabs"            test "$(window_count $ALPHA)" = 2
 
 # 3. A filter that matches one repo.
 ui t3 $T new
-expect "Repo for the new workspace" >/dev/null; pick "bet"
+expect "New workspace: pick a repo" >/dev/null; pick "bet"
 check "filter selects beta"                 expect "Workspace name for beta:"
 type_line "b1"
 check "created b1"                          expect "Created b1"
@@ -147,7 +147,7 @@ RESULT=$T/results/h1.json
 $W await $RESULT > $T/results/h1.out &
 AWAIT=$!
 ui t3b $T new
-expect "Repo for the new workspace" >/dev/null; pick "beta"
+expect "New workspace: pick a repo" >/dev/null; pick "beta"
 expect "Workspace name for beta:" >/dev/null; type_line "handoff"
 check "created handoff"                     expect "Created handoff"
 check "popup says how to jump there"       expect "To go there, press ctrl+cmd+g"
@@ -157,7 +157,7 @@ check "await returns its session"           test "$(jq -r .session_id $T/results
 check "await removes the handoff file"      test ! -e $RESULT
 RESULT=$T/results/h2.json
 ui t3c $T new
-expect "Repo for the new workspace" >/dev/null
+expect "New workspace: pick a repo" >/dev/null
 rex send-key -s $S -b $B ctrl+c
 for i in {1..40}; do [[ -f $RESULT ]] && break; sleep 0.25; done
 check "cancel hands over nothing"           test "$(cat $RESULT 2>/dev/null)" = "{}"
@@ -167,7 +167,7 @@ RESULT=""
 #    has to fall back to a fresh checkout.
 mkdir -p $T/ws/.spares/beta.building
 ui t4 $T new
-expect "Repo for the new workspace" >/dev/null; rex send-key -s $S -b $B down; pick ""
+expect "New workspace: pick a repo" >/dev/null; rex send-key -s $S -b $B down; pick ""
 check "arrow down selects beta"               expect "Workspace name for beta:"
 type_line "b2"
 check "created b2 in beta session"          expect "Created b2"
@@ -185,18 +185,18 @@ check "created b3"                          expect "Created b3"
 
 # 6. Errors keep the popup open with a clear message.
 ui t6 $T new
-expect "Repo for the new workspace" >/dev/null; pick "alpha"
+expect "New workspace: pick a repo" >/dev/null; pick "alpha"
 expect "Workspace name for alpha:" >/dev/null; type_line "first-one"
 check "duplicate name is refused"           expect "already exists"
 check "popup waits for Enter on error"      expect "Press Enter to close."
 ui t7 $T new
-expect "Repo for the new workspace" >/dev/null; pick "alpha"
+expect "New workspace: pick a repo" >/dev/null; pick "alpha"
 expect "Workspace name for alpha:" >/dev/null; type_line ""
 check "empty name is refused"               expect "a name is required"
 
 # 7. A path typed at a non-empty picker adds that repo.
 ui t8 $T new
-expect "Repo for the new workspace" >/dev/null; pick "$T/src/gamma"
+expect "New workspace: pick a repo" >/dev/null; pick "$T/src/gamma"
 check "path at picker adds gamma"           expect "Workspace name for gamma:"
 type_line "g1"
 check "created g1"                          expect "Created g1"
@@ -275,7 +275,7 @@ $W list >/dev/null
 check "legacy session becomes repo session" test "$(session_label $LEGACY)" = delta
 check "legacy tab labeled with its name"    test "$(window_label $LEGACY $(st delta--legacy window_id))" = "⎇ legacy"
 ui t13 $T new
-expect "Repo for the new workspace" >/dev/null; pick "delta"
+expect "New workspace: pick a repo" >/dev/null; pick "delta"
 expect "Workspace name for delta:" >/dev/null; type_line "d2"
 check "new delta workspace joins it"        expect "Created d2"
 check "d2 is in the legacy session"         test "$(st delta--d2 session_id)" = $LEGACY
@@ -372,7 +372,7 @@ mkrepo eta; $W repo add $T/src/eta 2>/dev/null; wait_spare eta
 ENV_SAVED=( $ENV ); ENV=( ${ENV:#REX_WS_AGENTS_FILE=*} REX_WS_AGENTS_FILE=$T/agents-two.conf )
 rm -f $T/agent-args
 ui t19 $T new
-expect "Repo for the new workspace" >/dev/null; pick "^eta"   # not beta
+expect "New workspace: pick a repo" >/dev/null; pick "^eta"   # not beta
 expect "Workspace name for eta:" >/dev/null; type_line "w1"
 check "New asks which agent"                expect "Agent for this workspace"
 check "and lists the configured ones"       expect "Plain shell"
@@ -525,6 +525,53 @@ sleep 1
 check "only one pane got it"                test "$(grep -c conv-dup $T/agent-log)" = 1
 $W archive wsx --yes >/dev/null 2>&1
 rex kill $PLAIN >/dev/null 2>&1
+
+# 23. Workspaces from pull request URLs. The repo's origin looks like GitHub;
+#     git sends that address to the local copy, and a stand-in gh answers.
+mkrepo prrepo
+git -C $T/src/prrepo config url."$T/origin-prrepo.git".insteadOf https://github.com/test-owner/prrepo.git
+git -C $T/src/prrepo remote set-url origin https://github.com/test-owner/prrepo.git
+git clone -q $T/origin-prrepo.git $T/pr-author 2>/dev/null
+git -C $T/pr-author switch -q -c feat/pr-branch; print change > $T/pr-author/pr-file.txt
+git -C $T/pr-author add -A; git -C $T/pr-author commit -qm "pr change"; git -C $T/pr-author push -q origin feat/pr-branch
+git -C $T/pr-author switch -q -c other-pr main; print other > $T/pr-author/other.txt
+git -C $T/pr-author add -A; git -C $T/pr-author commit -qm other; git -C $T/pr-author push -q origin other-pr
+PRTIP=$(git -C $T/pr-author rev-parse feat/pr-branch)
+mkdir -p $T/ghbin
+print -l '#!/bin/zsh' \
+  '[[ $1 == pr && $2 == view ]] || exit 1' \
+  'case $3 in' \
+  '  42) print -r -- '"'"'{"number":42,"title":"Add a thing","state":"OPEN","headRefName":"feat/pr-branch","baseRefName":"main","isCrossRepository":false}'"'"' ;;' \
+  '  44) print -r -- '"'"'{"number":44,"title":"Other","state":"OPEN","headRefName":"other-pr","baseRefName":"main","isCrossRepository":false}'"'"' ;;' \
+  '  43) print -r -- '"'"'{"number":43,"title":"From a fork","state":"OPEN","headRefName":"patch-1","baseRefName":"main","isCrossRepository":true}'"'"' ;;' \
+  '  *) exit 1 ;;' \
+  'esac' > $T/ghbin/gh
+chmod +x $T/ghbin/gh
+export REX_WS_GH=$T/ghbin/gh
+$W repo add $T/src/prrepo 2>/dev/null; wait_spare prrepo
+OUT=$(REX_WS_AGENTS_FILE=$T/agents.conf $W new https://github.com/test-owner/prrepo/pull/42 2>&1)
+check "a PR URL creates a workspace"        eval '[[ $OUT == *"Created feat-pr-branch on feat/pr-branch (PR #42)"* ]]'
+check "named after the PR's branch"         test "$(st prrepo--feat-pr-branch branch)" = feat/pr-branch
+check "on the PR's latest commit"           test "$(git -C $T/ws/prrepo/feat-pr-branch rev-parse HEAD)" = $PRTIP
+check "tracking the PR branch for pushes"   test "$(git -C $T/ws/prrepo/feat-pr-branch rev-parse --abbrev-ref @{u})" = origin/feat/pr-branch
+check "with the PR's changes"               test -f $T/ws/prrepo/feat-pr-branch/pr-file.txt
+check "and the PR number remembered"        test "$(st prrepo--feat-pr-branch pr)" = 42
+OUT=$($W new https://github.com/test-owner/prrepo/pull/42/ 2>&1)
+check "the same PR again points to it"      eval '[[ $OUT == *"already open as '"'"'feat-pr-branch'"'"'"* ]]'
+check "fork PRs are refused with a hint"    eval '! OUT=$($W new https://github.com/test-owner/prrepo/pull/43 2>&1) && [[ $OUT == *"comes from a fork"* ]]'
+check "an unknown repo says how to add it"  eval '! OUT=$($W new https://github.com/someone/else/pull/1 2>&1) && [[ $OUT == *"rex-ws repo add"* ]]'
+ENV+=( REX_WS_GH=$T/ghbin/gh )   # the popup gets only what the test passes it
+ui t23 $T new
+expect "New workspace: pick a repo" >/dev/null
+check "the picker says PR URLs work"        expect "paste a PR URL"
+pick "https://github.com/test-owner/prrepo/pull/44"
+check "a pasted PR URL creates it"          expect "Created other-pr on other-pr (PR #44)"
+check "no name prompt for PRs"              eval '! screen | grep -q "Workspace name for"'
+$W archive feat-pr-branch --yes >/dev/null 2>&1; $W archive other-pr --yes >/dev/null 2>&1
+OUT=$($W new https://github.com/test-owner/prrepo/pull/42 2>&1)
+check "an archived PR workspace is restored" eval '[[ $OUT == *"restoring '"'"'feat-pr-branch'"'"'"* && $(st prrepo--feat-pr-branch status) == active ]]'
+$W archive feat-pr-branch --yes >/dev/null 2>&1
+unset REX_WS_GH; ENV=( ${ENV:#REX_WS_GH=*} )
 
 check "ready checkouts aren't workspaces"    eval '! $W list | grep -q spares'
 wait_spare delta

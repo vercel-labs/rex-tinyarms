@@ -39,6 +39,7 @@ The repo picker and the Restore list take arrow keys, clicks (double-click to pi
 
 - **New** fetches the base branch from origin and creates a branch on the latest commit. It checks the branch out to `~/rex-workspaces/<repo>/<name>` and opens it as a tab in the repo's session, running `claude`. Each repo keeps one ready checkout in `~/rex-workspaces/.spares/`, so New only has to rewrite the files that changed. That's about 4 seconds instead of 13 on a 69,000-file repo, at the cost of one extra checkout on disk per repo.
 - **Tabs stay open.** If Claude exits (Ctrl-C, `/exit`, a crash), the tab drops into a shell in the workspace folder. Only you close it.
+- **From a pull request:** paste a PR URL into New Workspace's repo picker, or run `rex-ws new https://github.com/OWNER/REPO/pull/N`. rex-ws finds the registered repo with that origin, fetches the PR's branch and opens a workspace on it, named after the branch, which tracks `origin` so pushing updates the PR. If the PR already has a workspace, it points you there, or restores it if archived. PRs from forks aren't supported.
 - **Go to New Workspace** jumps to the tab you last created or restored. Rex can't switch tabs from a script without Remote Control, so this is one key press instead of automatic.
 - **Archive** warns about uncommitted or unpushed work. If you confirm, it saves uncommitted changes as a WIP commit, removes the folder, keeps the branch and closes the tab.
 - **Restore** recreates the folder at the same path and resumes the exact Claude conversation that was running there.

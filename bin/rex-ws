@@ -222,30 +222,11 @@ remove_spare() { # repo
 }
 
 checkout_workspace() { # repo base name dir
-  local repo=$1 base=$2 name=$3 dir=$4 sp=$(spare_path "$1")
-  mkdir -p "${dir:h}"
-  if spare_ready "$repo" && git -C "$repo" worktree move "$sp" "$dir" 2>/dev/null; then
-    info "Switching the ready checkout to origin/$base…"
-    if git -C "$dir" -c checkout.workers=0 switch --quiet --no-track -c "$name" "origin/$base"; then
-      return 0
-    fi
-    print -u2 -- "rex-ws: the ready checkout couldn't switch; making a fresh one"
-    git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1
-    git -C "$repo" branch -D "$name" >/dev/null 2>&1
-  fi
-  info "Checking out a fresh copy (no ready checkout yet)…"
-  git -C "$repo" -c checkout.workers=0 worktree add --quiet --no-track -b "$name" "$dir" "origin/$base" || die "git worktree add failed"
+  place_worktree "$1" "$4" "origin/$2" "--no-track -c $3 origin/$2" "--no-track -b $3 DIR origin/$2"
 }
 
 restore_checkout() { # repo branch dir
-  local repo=$1 branch=$2 dir=$3 sp=$(spare_path "$1")
-  if spare_ready "$repo" && git -C "$repo" worktree move "$sp" "$dir" 2>/dev/null; then
-    info "Switching the ready checkout to $branch…"
-    git -C "$dir" -c checkout.workers=0 switch --quiet "$branch" && return 0
-    print -u2 -- "rex-ws: the ready checkout couldn't switch; making a fresh one"
-    git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1
-  fi
-  git -C "$repo" -c checkout.workers=0 worktree add --quiet "$dir" "$branch" || die "git worktree add failed"
+  place_worktree "$1" "$3" "$2" "$2" "$2"
 }
 
 # Lists use fzf: arrow keys, click to select, double-click to pick, type to
@@ -279,9 +260,11 @@ pick_repo() { # prints a repo path
   while true; do
     out=$(for r in $repos; do printf '%-24s %s\t%s\n' "${r:t}" "${r/#$HOME/~}" "$r"; done |
       fzf_pick "${msg:+$msg
-}Repo for the new workspace: ↑↓ or click, Enter to pick. Type a folder path to add one.") || die "cancelled"
+}New workspace: pick a repo, type a folder to add one, or paste a PR URL") || die "cancelled"
     # $(...) drops the empty second line when nothing matched.
     query=${out%%$'\n'*}; chosen=""; [[ $out == *$'\n'* ]] && chosen=${out#*$'\n'}
+    # A pasted PR URL means "workspace from this PR"; New takes it from here.
+    if is_pr_url "$query"; then print -r -- "pr:$query"; return 0; fi
     # A typed path always means "add this", even if it fuzzy-matches a repo.
     if is_path "$query"; then add_repo "$query"; return; fi
     if [[ -n $chosen ]]; then print -- "$chosen"; return 0; fi
@@ -655,6 +638,95 @@ session_exists() { # session_id
 
 # ---------- commands ----------
 
+# ---------- workspaces from pull requests ----------
+
+is_pr_url() { setopt local_options extended_glob; [[ ${1:-} == https://github.com/[^/]##/[^/]##/pull/<->(|/) ]] }
+
+# The registered repo whose origin is github.com/<owner>/<repo>.
+repo_for_github() { # owner repo
+  local r url
+  for r in ${(f)"$(list_repos)"}; do
+    url=$(git -C "$r" config --get remote.origin.url 2>/dev/null) || continue   # as configured, before url rewrites
+    url=${${url%.git}:l}
+    [[ $url == (https://github.com/|git@github.com:|ssh://git@github.com/)${1:l}/${2:l} ]] && { print -- "$r"; return 0 }
+  done
+  return 1
+}
+
+# A workspace on a pull request's branch, named after the branch. Pushing
+# from it updates the PR.
+cmd_new_pr() { # url [agent]
+  setopt local_options extended_glob
+  local url=${1%/} agent_choice=${2:-}
+  local -a parts=( ${(s:/:)${url#https://github.com/}} )
+  local owner=$parts[1] gh_repo=$parts[2] number=$parts[4]
+  local repo; repo=$(repo_for_github "$owner" "$gh_repo") ||
+    die "no repo in the picker has origin github.com/$owner/$gh_repo; add its folder with: rex-ws repo add PATH"
+  local pr; pr=$(cd "$repo" && command ${REX_WS_GH:-gh} pr view "$number" --repo "$owner/$gh_repo" \
+    --json number,title,state,headRefName,baseRefName,isCrossRepository 2>/dev/null) || die "couldn't look up $url with gh"
+  [[ $(jq -r .isCrossRepository <<<"$pr") == false ]] ||
+    die "PR #$number comes from a fork, which rex-ws doesn't check out; use gh pr checkout $number in a workspace"
+  local branch=$(jq -r .headRefName <<<"$pr") base=$(jq -r .baseRefName <<<"$pr")
+  info "PR #$number: $(jq -r .title <<<"$pr") ($branch)"
+
+  # Already a workspace on this branch: point there instead of making another.
+  local f
+  for f in $(state_all); do
+    [[ $(jq -r .repo "$f") == $repo && $(jq -r .branch "$f") == $branch ]] || continue
+    local ws=$(jq -r .name "$f")
+    if [[ $(jq -r .status "$f") == active ]]; then
+      info "It's already open as '$ws'."
+      select_session "$(jq -r .session_id "$f")" "$(jq -r .window_id "$f")" "$ws"
+      return 0
+    fi
+    info "It was a workspace before; restoring '$ws'."
+    cmd_restore "$ws"; return
+  done
+  local holder=$(git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0=="branch "b{print w}')
+  [[ -z $holder ]] || die "branch $branch is checked out at ${holder/#$HOME/~}"
+
+  local name=$(slugify "${branch//\//-}")
+  local dir=$WS_HOME/${repo:t}/$name sf=$(state_file "$repo" "$name")
+  [[ -e $dir || -e $sf ]] && die "a workspace named '$name' already exists for ${repo:t}"
+
+  local agent; agent=$(pick_agent "$agent_choice") || return 1
+  info "Fetching $branch…"
+  git -C "$repo" fetch --quiet origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" || die "couldn't fetch $branch from origin"
+  mkdir -p "${dir:h}"
+  if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
+    place_worktree "$repo" "$dir" "$branch" "$branch" "$branch"
+  else
+    place_worktree "$repo" "$dir" "$branch" "-c $branch --track origin/$branch" "--track -b $branch DIR origin/$branch"
+  fi || return 1
+  start_spare "$repo"
+
+  local opened sid wid
+  opened=$(open_workspace "$repo" "$name" "$dir" ${(z)"$(agent_field "$agent" 2)"}) || die "couldn't open a Rex tab"
+  sid=${opened% *} wid=${opened#* }
+  state_write "$sf" "$(jq -n --arg name "$name" --arg repo "$repo" --arg path "$dir" --arg base "$base" --arg branch "$branch" \
+    --arg sid "$sid" --arg wid "$wid" --arg agent "$agent" --argjson pr "$number" --arg now "$(date -u +%FT%TZ)" \
+    '{name:$name, repo:$repo, path:$path, branch:$branch, base:$base, pr:$pr, agent:$agent, session_id:$sid, window_id:$wid, status:"active", created_at:$now, archived_at:null}')"
+  info "Created $name on $branch (PR #$number)"
+  select_session "$sid" "$wid" "$name"
+}
+
+# Put a worktree for a branch at dir: move the repo's ready checkout there and
+# switch it, else make a fresh one. switch_args go to `git switch`, add_args
+# to `git worktree add` (DIR stands for dir, else it goes first).
+place_worktree() { # repo dir label switch_args add_args
+  local repo=$1 dir=$2 label=$3 sp=$(spare_path "$1")
+  local -a sw=( ${(z)4} ) add=( ${(z)5} )
+  if spare_ready "$repo" && git -C "$repo" worktree move "$sp" "$dir" 2>/dev/null; then
+    info "Switching the ready checkout to $label…"
+    git -C "$dir" -c checkout.workers=0 switch --quiet $sw && return 0
+    print -u2 -- "rex-ws: the ready checkout couldn't switch; making a fresh one"
+    git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1
+  fi
+  info "Checking out a fresh copy (no ready checkout yet)…"
+  if (( ${add[(Ie)DIR]} )); then add[${add[(ie)DIR]}]=$dir; else add=( "$dir" $add ); fi
+  git -C "$repo" -c checkout.workers=0 worktree add --quiet $add || die "git worktree add failed"
+}
+
 cmd_new() {
   local agent_choice="" a
   local -a pos=()
@@ -663,8 +735,10 @@ cmd_new() {
   done
   set -- "${pos[@]}"
   local repo=${1:-} name=${2:-}
+  if is_pr_url "$repo"; then cmd_new_pr "$repo" "$agent_choice"; return; fi
   if [[ -z $repo ]]; then
     repo=$(pick_repo) || return 1
+    if [[ $repo == pr:* ]]; then cmd_new_pr "${repo#pr:}" "$agent_choice"; return; fi
   elif is_path "$repo" || [[ -d $repo ]]; then
     repo=$(add_repo "$repo") || return 1
   else
