@@ -653,10 +653,8 @@ repo_for_github() { # owner repo
   return 1
 }
 
-# A workspace on a pull request's branch, named after the branch. Pushing
-# from it updates the PR.
+# A workspace on a pull request's branch. Pushing from it updates the PR.
 cmd_new_pr() { # url [agent]
-  setopt local_options extended_glob
   local url=${1%/} agent_choice=${2:-}
   local -a parts=( ${(s:/:)${url#https://github.com/}} )
   local owner=$parts[1] gh_repo=$parts[2] number=$parts[4]
@@ -666,10 +664,15 @@ cmd_new_pr() { # url [agent]
     --json number,title,state,headRefName,baseRefName,isCrossRepository 2>/dev/null) || die "couldn't look up $url with gh"
   [[ $(jq -r .isCrossRepository <<<"$pr") == false ]] ||
     die "PR #$number comes from a fork, which rex-ws doesn't check out; use gh pr checkout $number in a workspace"
-  local branch=$(jq -r .headRefName <<<"$pr") base=$(jq -r .baseRefName <<<"$pr")
-  info "PR #$number: $(jq -r .title <<<"$pr") ($branch)"
+  info "PR #$number: $(jq -r .title <<<"$pr") ($(jq -r .headRefName <<<"$pr"))"
+  open_branch_workspace "$repo" "$(jq -r .headRefName <<<"$pr")" "$(jq -r .baseRefName <<<"$pr")" "$agent_choice" "$number"
+}
 
-  # Already a workspace on this branch: point there instead of making another.
+# Open a workspace on a branch: one that exists locally or on origin, or a new
+# one made from origin/<base>. A workspace already on the branch is shown, or
+# restored if archived. The workspace is named after the branch.
+open_branch_workspace() { # repo branch base [agent] [pr]
+  local repo=$1 branch=$2 base=$3 agent_choice=${4:-} pr=${5:-}
   local f
   for f in $(state_all); do
     [[ $(jq -r .repo "$f") == $repo && $(jq -r .branch "$f") == $branch ]] || continue
@@ -687,16 +690,29 @@ cmd_new_pr() { # url [agent]
 
   local name=$(slugify "${branch//\//-}")
   local dir=$WS_HOME/${repo:t}/$name sf=$(state_file "$repo" "$name")
-  [[ -e $dir || -e $sf ]] && die "a workspace named '$name' already exists for ${repo:t}"
+  [[ -e $dir ]] && die "$dir already exists"
+  [[ -e $sf ]] && die "a workspace named '$name' already exists for ${repo:t} (archived? try 'rex-ws restore $name')"
 
   local agent; agent=$(pick_agent "$agent_choice") || return 1
-  info "Fetching $branch…"
-  git -C "$repo" fetch --quiet origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" || die "couldn't fetch $branch from origin"
+  local how
+  if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
+    how="on $branch"
+  elif git -C "$repo" ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+    info "Fetching $branch…"
+    git -C "$repo" fetch --quiet origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" || die "couldn't fetch $branch from origin"
+    how="on $branch"
+  else
+    info "Fetching origin/$base for ${repo:t}…"
+    fetch_base "$repo" "$base" || return 1
+    how="from origin/$base"
+  fi
   mkdir -p "${dir:h}"
   if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
     place_worktree "$repo" "$dir" "$branch" "$branch" "$branch"
-  else
+  elif [[ $how == on* ]]; then
     place_worktree "$repo" "$dir" "$branch" "-c $branch --track origin/$branch" "--track -b $branch DIR origin/$branch"
+  else
+    checkout_workspace "$repo" "$base" "$branch" "$dir"
   fi || return 1
   start_spare "$repo"
 
@@ -704,9 +720,9 @@ cmd_new_pr() { # url [agent]
   opened=$(open_workspace "$repo" "$name" "$dir" ${(z)"$(agent_field "$agent" 2)"}) || die "couldn't open a Rex tab"
   sid=${opened% *} wid=${opened#* }
   state_write "$sf" "$(jq -n --arg name "$name" --arg repo "$repo" --arg path "$dir" --arg base "$base" --arg branch "$branch" \
-    --arg sid "$sid" --arg wid "$wid" --arg agent "$agent" --argjson pr "$number" --arg now "$(date -u +%FT%TZ)" \
-    '{name:$name, repo:$repo, path:$path, branch:$branch, base:$base, pr:$pr, agent:$agent, session_id:$sid, window_id:$wid, status:"active", created_at:$now, archived_at:null}')"
-  info "Created $name on $branch (PR #$number)"
+    --arg sid "$sid" --arg wid "$wid" --arg agent "$agent" --arg pr "$pr" --arg now "$(date -u +%FT%TZ)" \
+    '{name:$name, repo:$repo, path:$path, branch:$branch, base:$base, pr:(if $pr == "" then null else ($pr | tonumber) end), agent:$agent, session_id:$sid, window_id:$wid, status:"active", created_at:$now, archived_at:null}')"
+  info "Created $name $how${pr:+ (PR #$pr)}"
   select_session "$sid" "$wid" "$name"
 }
 
@@ -728,7 +744,7 @@ place_worktree() { # repo dir label switch_args add_args
 }
 
 cmd_new() {
-  local agent_choice="" a
+  local agent_choice=""
   local -a pos=()
   while (( $# )); do
     case $1 in --agent) agent_choice=${2:-}; shift 2 ;; --agent=*) agent_choice=${1#*=}; shift ;; *) pos+=$1; shift ;; esac
@@ -747,35 +763,28 @@ cmd_new() {
     repo=$found
   fi
   if [[ -z $name ]]; then
-    print -n -- "Workspace name for ${repo:t}: "
+    print -n -- "Workspace name, branch or PR URL for ${repo:t}: "
     read -r name
+  fi
+  [[ -n $name ]] || die "a name is required"
+  # A PR URL opens that PR's workspace, if it's in the repo picked.
+  if is_pr_url "$name"; then
+    local -a parts=( ${(s:/:)${name#https://github.com/}} )
+    [[ $(repo_for_github $parts[1] $parts[2]) == $repo ]] ||
+      die "that PR is in github.com/$parts[1]/$parts[2], not ${repo:t}; paste it at the repo picker instead"
+    cmd_new_pr "$name" "$agent_choice"; return
+  fi
+  local base; base=$(default_branch "$repo") || return 1
+  # An existing branch, here or on origin, is opened as is; anything else
+  # becomes a new branch.
+  if git -C "$repo" show-ref --verify --quiet "refs/heads/$name" ||
+     git -C "$repo" ls-remote --exit-code --heads origin "$name" >/dev/null 2>&1; then
+    open_branch_workspace "$repo" "$name" "$base" "$agent_choice"; return
   fi
   name=$(slugify "$name")
   [[ -n $name ]] || die "a name is required"
   git check-ref-format --branch "$name" >/dev/null 2>&1 || die "'$name' isn't a valid branch name"
-
-  local dir=$WS_HOME/${repo:t}/$name sf=$(state_file "$repo" "$name")
-  [[ -e $dir ]] && die "$dir already exists"
-  [[ -e $sf ]] && die "a workspace named '$name' already exists for ${repo:t} (archived? try 'rex-ws restore $name')"
-  git -C "$repo" show-ref --verify --quiet "refs/heads/$name" && die "branch '$name' already exists in ${repo:t}"
-
-  local agent; agent=$(pick_agent "$agent_choice") || return 1
-  local base; base=$(default_branch "$repo") || return 1
-  info "Fetching origin/$base for ${repo:t}…"
-  fetch_base "$repo" "$base" || return 1
-
-  mkdir -p "${dir:h}"
-  checkout_workspace "$repo" "$base" "$name" "$dir" || return 1
-  start_spare "$repo"
-
-  local opened sid wid
-  opened=$(open_workspace "$repo" "$name" "$dir" ${(z)"$(agent_field "$agent" 2)"}) || die "couldn't open a Rex tab"
-  sid=${opened% *} wid=${opened#* }
-  state_write "$sf" "$(jq -n --arg name "$name" --arg repo "$repo" --arg path "$dir" --arg base "$base" \
-    --arg sid "$sid" --arg wid "$wid" --arg agent "$agent" --arg now "$(date -u +%FT%TZ)" \
-    '{name:$name, repo:$repo, path:$path, branch:$name, base:$base, agent:$agent, session_id:$sid, window_id:$wid, status:"active", created_at:$now, archived_at:null}')"
-  info "Created $name from origin/$base at ${dir/#$HOME/~}"
-  select_session "$sid" "$wid" "$name"
+  open_branch_workspace "$repo" "$name" "$base" "$agent_choice"
 }
 
 unsaved_summary() { # dir: prints what would be lost, empty if nothing

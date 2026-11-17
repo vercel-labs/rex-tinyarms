@@ -93,7 +93,7 @@ print "rex-ws e2e in $T"
 ui t1 $T new
 check "empty picker asks for a folder"      expect "No repos in the picker yet."
 type_line "$T/src/alpha"
-check "path adds repo and asks for name"    expect "Workspace name for alpha:"
+check "path adds repo and asks for name"    expect "Workspace name, branch or PR URL for alpha:"
 type_line "First One"
 check "workspace created with slug name"    expect "Created first-one from origin/main"
 check "no stray output"                     no_bad_output
@@ -114,7 +114,7 @@ check "picker lists repos"                  expect "New workspace: pick a repo"
 pick "on-call"
 check "no-match filter re-prompts"          expect "Nothing matches 'on-call'"
 pick ""
-check "Enter picks the first repo"          expect "Workspace name for alpha:"
+check "Enter picks the first repo"          expect "Workspace name, branch or PR URL for alpha:"
 type_line "on-call"
 check "workspace created after re-prompt"   expect "Created on-call from origin/main"
 check "uses the ready checkout"             expect "Switching the ready checkout to origin/main"
@@ -131,7 +131,7 @@ check "alpha session has 2 tabs"            test "$(window_count $ALPHA)" = 2
 # 3. A filter that matches one repo.
 ui t3 $T new
 expect "New workspace: pick a repo" >/dev/null; pick "bet"
-check "filter selects beta"                 expect "Workspace name for beta:"
+check "filter selects beta"                 expect "Workspace name, branch or PR URL for beta:"
 type_line "b1"
 check "created b1"                          expect "Created b1"
 rex kill $S >/dev/null 2>&1   # close the popup's terminal at once, like the real popup
@@ -148,7 +148,7 @@ $W await $RESULT > $T/results/h1.out &
 AWAIT=$!
 ui t3b $T new
 expect "New workspace: pick a repo" >/dev/null; pick "beta"
-expect "Workspace name for beta:" >/dev/null; type_line "handoff"
+expect "Workspace name, branch or PR URL for beta:" >/dev/null; type_line "handoff"
 check "created handoff"                     expect "Created handoff"
 check "popup says how to jump there"       expect "To go there, press ctrl+cmd+g"
 wait $AWAIT
@@ -168,7 +168,7 @@ RESULT=""
 mkdir -p $T/ws/.spares/beta.building
 ui t4 $T new
 expect "New workspace: pick a repo" >/dev/null; rex send-key -s $S -b $B down; pick ""
-check "arrow down selects beta"               expect "Workspace name for beta:"
+check "arrow down selects beta"               expect "Workspace name, branch or PR URL for beta:"
 type_line "b2"
 check "created b2 in beta session"          expect "Created b2"
 check "b2 shares beta session"              test "$(st beta--b2 session_id)" = $BETA
@@ -180,24 +180,52 @@ rmdir $T/ws/.spares/beta.building
 ui t5 $T/src/beta new
 check "cwd repo is the default"             expect "▶ beta"
 pick ""
-expect "Workspace name for beta:" >/dev/null; type_line "b3"
+expect "Workspace name, branch or PR URL for beta:" >/dev/null; type_line "b3"
 check "created b3"                          expect "Created b3"
 
 # 6. Errors keep the popup open with a clear message.
 ui t6 $T new
 expect "New workspace: pick a repo" >/dev/null; pick "alpha"
-expect "Workspace name for alpha:" >/dev/null; type_line "first-one"
-check "duplicate name is refused"           expect "already exists"
+expect "Workspace name, branch or PR URL for alpha:" >/dev/null; type_line "first-one"
+check "an open workspace's branch points to it" expect "already open as 'first-one'"
+ui t6b $T new
+expect "New workspace: pick a repo" >/dev/null; pick "alpha"
+expect "Workspace name, branch or PR URL for alpha:" >/dev/null; type_line "bad..name"
+check "an invalid name is refused"          expect "isn't a valid branch name"
 check "popup waits for Enter on error"      expect "Press Enter to close."
+
+# 6c. Existing branches open as they are: local, or only on origin. New names
+#     with a slash become a branch with the slash and a workspace without it.
+git -C $T/src/alpha branch -q local-only origin/main
+ui t6c $T new
+expect "New workspace: pick a repo" >/dev/null; pick "alpha"
+expect "Workspace name, branch or PR URL for alpha:" >/dev/null; type_line "local-only"
+check "a local branch opens as is"          expect "Created local-only on local-only"
+REMOTE_TIP=$(push_commit beta remote-feature-commit)
+git clone -q $T/origin-beta.git $T/scratch-rf 2>/dev/null; git -C $T/scratch-rf switch -q -c team/remote-feature; print x > $T/scratch-rf/rf.txt
+git -C $T/scratch-rf add -A; git -C $T/scratch-rf commit -qm rf; git -C $T/scratch-rf push -q origin team/remote-feature
+RF_TIP=$(git -C $T/scratch-rf rev-parse HEAD)
+ui t6d $T new
+expect "New workspace: pick a repo" >/dev/null; pick "beta"
+expect "Workspace name, branch or PR URL for beta:" >/dev/null; type_line "team/remote-feature"
+check "a branch only on origin opens"       expect "Created team-remote-feature on team/remote-feature"
+check "at origin's commit"                  test "$(git -C $T/ws/beta/team-remote-feature rev-parse HEAD)" = $RF_TIP
+check "tracking it for pushes"              test "$(git -C $T/ws/beta/team-remote-feature rev-parse --abbrev-ref @{u})" = origin/team/remote-feature
+ui t6e $T new
+expect "New workspace: pick a repo" >/dev/null; pick "beta"
+expect "Workspace name, branch or PR URL for beta:" >/dev/null; type_line "my/new-thing"
+check "a new name with a slash works"       expect "Created my-new-thing from origin/main"
+check "keeping the slash in the branch"     test "$(git -C $T/ws/beta/my-new-thing branch --show-current)" = my/new-thing
+for w in local-only team-remote-feature my-new-thing; do $W archive $w --yes >/dev/null 2>&1; done
 ui t7 $T new
 expect "New workspace: pick a repo" >/dev/null; pick "alpha"
-expect "Workspace name for alpha:" >/dev/null; type_line ""
+expect "Workspace name, branch or PR URL for alpha:" >/dev/null; type_line ""
 check "empty name is refused"               expect "a name is required"
 
 # 7. A path typed at a non-empty picker adds that repo.
 ui t8 $T new
 expect "New workspace: pick a repo" >/dev/null; pick "$T/src/gamma"
-check "path at picker adds gamma"           expect "Workspace name for gamma:"
+check "path at picker adds gamma"           expect "Workspace name, branch or PR URL for gamma:"
 type_line "g1"
 check "created g1"                          expect "Created g1"
 
@@ -276,7 +304,7 @@ check "legacy session becomes repo session" test "$(session_label $LEGACY)" = de
 check "legacy tab labeled with its name"    test "$(window_label $LEGACY $(st delta--legacy window_id))" = "⎇ legacy"
 ui t13 $T new
 expect "New workspace: pick a repo" >/dev/null; pick "delta"
-expect "Workspace name for delta:" >/dev/null; type_line "d2"
+expect "Workspace name, branch or PR URL for delta:" >/dev/null; type_line "d2"
 check "new delta workspace joins it"        expect "Created d2"
 check "d2 is in the legacy session"         test "$(st delta--d2 session_id)" = $LEGACY
 
@@ -373,7 +401,7 @@ ENV_SAVED=( $ENV ); ENV=( ${ENV:#REX_WS_AGENTS_FILE=*} REX_WS_AGENTS_FILE=$T/age
 rm -f $T/agent-args
 ui t19 $T new
 expect "New workspace: pick a repo" >/dev/null; pick "^eta"   # not beta
-expect "Workspace name for eta:" >/dev/null; type_line "w1"
+expect "Workspace name, branch or PR URL for eta:" >/dev/null; type_line "w1"
 check "New asks which agent"                expect "Agent for this workspace"
 check "and lists the configured ones"       expect "Plain shell"
 pick ""
@@ -567,6 +595,15 @@ check "the picker says PR URLs work"        expect "paste a PR URL"
 pick "https://github.com/test-owner/prrepo/pull/44"
 check "a pasted PR URL creates it"          expect "Created other-pr on other-pr (PR #44)"
 check "no name prompt for PRs"              eval '! screen | grep -q "Workspace name for"'
+$W archive other-pr --yes >/dev/null 2>&1
+ui t23b $T new
+expect "New workspace: pick a repo" >/dev/null; pick "^prrepo"   # not rexws-test-snap-repo
+expect "Workspace name, branch or PR URL for prrepo:" >/dev/null; type_line "https://github.com/test-owner/prrepo/pull/44"
+check "a PR URL as the name works too"      expect "Restored 'other-pr'"   # archived just above
+ui t23c $T new
+expect "New workspace: pick a repo" >/dev/null; pick "^alpha"
+expect "Workspace name, branch or PR URL for alpha:" >/dev/null; type_line "https://github.com/test-owner/prrepo/pull/44"
+check "but only for the repo picked"        expect "that PR is in github.com/test-owner/prrepo, not alpha"
 $W archive feat-pr-branch --yes >/dev/null 2>&1; $W archive other-pr --yes >/dev/null 2>&1
 OUT=$($W new https://github.com/test-owner/prrepo/pull/42 2>&1)
 check "an archived PR workspace is restored" eval '[[ $OUT == *"restoring '"'"'feat-pr-branch'"'"'"* && $(st prrepo--feat-pr-branch status) == active ]]'
