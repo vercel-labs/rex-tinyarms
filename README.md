@@ -43,6 +43,7 @@ The repo picker and the Restore list take arrow keys, clicks (double-click to pi
 - **From a pull request:** paste a PR URL into New Workspace's repo picker, or run `rex-ws new https://github.com/OWNER/REPO/pull/N`. rex-ws finds the registered repo with that origin, fetches the PR's branch and opens a workspace on it, named after the branch, which tracks `origin` so pushing updates the PR. If the PR already has a workspace, it points you there, or restores it if archived. PRs from forks aren't supported.
 - **Go to New Workspace** jumps to the tab you last created or restored. Rex can't switch tabs from a script without Remote Control, so this is one key press instead of automatic.
 - **Archive** warns about uncommitted or unpushed work. If you confirm, it saves uncommitted changes as a WIP commit, removes the folder, keeps the branch and closes the tab.
+- **Renaming:** rename a workspace tab in Rex as usual. rex-ws keeps your name as the workspace's display name and adds the ⎇ and PR state around it. The folder and branch stay as they are, and Restore and `rex-ws list` use the new name.
 - **Restore** recreates the folder at the same path and resumes the exact Claude conversation that was running there.
 
 Agent status (working, waiting, done) comes from Rex itself: Claude Code reports it, and Rex shows it in tabs, the Activity sidebar and notifications.

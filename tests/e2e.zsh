@@ -286,12 +286,16 @@ check "delta in list"                       eval '$W repo ls | grep -q "^delta "
 rex window rename -s $BETA $(st beta--b2 window_id) "renamed" >/dev/null
 rex session rename $BETA "renamed-session" >/dev/null
 $W refresh
-check "refresh restores tab label"          test "$(window_label $BETA $(st beta--b2 window_id))" = "⎇ b2"
+check "a rename in Rex sticks"              test "$(window_label $BETA $(st beta--b2 window_id))" = "⎇ renamed"
+check "as the display name"                 test "$(st beta--b2 display)" = renamed
 check "refresh restores session label"      test "$(session_label $BETA)" = beta
 # Rex starts background processes without rex on their PATH; rex-ws must cope.
 rex window rename -s $BETA $(st beta--b2 window_id) "renamed-again" >/dev/null
 env -u REX_WS_REX PATH=/usr/bin:/bin:/usr/sbin:/sbin $W refresh
-check "refresh works without rex on PATH"   test "$(window_label $BETA $(st beta--b2 window_id))" = "⎇ b2"
+check "refresh works without rex on PATH"   test "$(window_label $BETA $(st beta--b2 window_id))" = "⎇ renamed-again"
+check "list shows the display name"         eval '[[ $($W list) == *"b2 (renamed-again)"* ]]'
+$W archive b2 --yes >/dev/null 2>&1; $W restore b2 >/dev/null 2>&1
+check "restore keeps the display name"      test "$(window_label $(st beta--b2 session_id) $(st beta--b2 window_id))" = "⎇ renamed-again"
 
 # 13. A workspace from before grouping (its own session, no tab id) is adopted.
 git -C $T/src/delta worktree add -q --no-track -b legacy $T/ws/delta/legacy origin/main
@@ -411,8 +415,9 @@ check "it starts fresh"                     test "$(agent_args)" = ""
 REX_WS_AGENTS_FILE=$T/agents-two.conf $W new eta w2 --agent "Plain shell" >/dev/null 2>&1
 check "--agent picks one without asking"    test "$(st eta--w2 agent)" = "Plain shell"
 W2B=$(rex window ls -s $(st eta--w2 session_id) --json | jq -r --arg w $(st eta--w2 window_id) '.windows[] | select(.window_id==$w) | .focused_block_id')
-sleep 1
-check "a plain shell agent opens a shell"   eval '[[ $(rex block call -s $(st eta--w2 session_id) -b $W2B process "{}" | jq -r ".foreground.argv0 | split(\"/\") | last | ltrimstr(\"-\")") == zsh ]]'
+w2_prog() { rex block call -s $(st eta--w2 session_id) -b $W2B process "{}" | jq -r '.foreground.argv0 | split("/") | last | ltrimstr("-")' }
+for i in {1..40}; do [[ $(w2_prog) == zsh ]] && break; sleep 0.25; done   # the wrapper hands over to the login shell
+check "a plain shell agent opens a shell"   test "$(w2_prog)" = zsh
 check "an unknown agent is refused"         eval '! REX_WS_AGENTS_FILE=$T/agents-two.conf $W new eta w3 --agent Nope >/dev/null 2>&1'
 REX_WS_AGENTS_FILE=$T/agents-two.conf $W archive w1 --yes >/dev/null 2>&1
 rm -f $T/agent-args

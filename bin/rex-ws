@@ -465,7 +465,7 @@ with_lock() { # name fn
     if ! mkdir "$lock" 2>/dev/null; then
       # A lock whose holder is gone (killed, crashed) is stale at once. Without
       # a pid yet, give the holder a moment, and fall back to the lock's age.
-      local holder=$(<$lock/pid 2>/dev/null)
+      local holder=""; [[ -f $lock/pid ]] && holder=$(cat -- "$lock/pid" 2>/dev/null)
       if [[ -n $holder ]] && ! kill -0 "$holder" 2>/dev/null ||
          [[ -n $(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null) ]]; then
         rm -rf -- "$lock"; continue
@@ -870,7 +870,7 @@ cmd_restore() {
   # Agents keep sessions per folder, and the worktree is back at the same path.
   local opened wid
   local agent_cmd=$(agent_resume_command "$(jq -r '.agent // "Claude Code"' "$sf")")
-  opened=$(open_workspace "$repo" "$ws_name" "$dir" ${(z)agent_cmd}) || die "couldn't open a Rex tab"
+  opened=$(open_workspace "$repo" "$(jq -r '.display // .name' "$sf")" "$dir" ${(z)agent_cmd}) || die "couldn't open a Rex tab"
   sid=${opened% *} wid=${opened#* }
   state_write "$sf" "$(jq --arg sid "$sid" --arg wid "$wid" '.status="active" | .archived_at=null | .session_id=$sid | .window_id=$wid' "$sf")"
   info "Restored '$ws_name' at ${dir/#$HOME/~}"
@@ -881,7 +881,7 @@ cmd_list() {
   local f
   printf '%-28s %-22s %-9s %s\n' NAME REPO STATUS PATH
   for f in $(state_all); do
-    printf '%-28s %-22s %-9s %s\n' "$(jq -r .name "$f")" "$(jq -r '.repo | split("/") | last' "$f")" "$(jq -r .status "$f")" "$(jq -r '.path' "$f" | sed "s|^$HOME|~|")"
+    printf '%-28s %-22s %-9s %s\n' "$(jq -r 'if .display and .display != .name then "\(.name) (\(.display))" else .name end' "$f")" "$(jq -r '.repo | split("/") | last' "$f")" "$(jq -r .status "$f")" "$(jq -r '.path' "$f" | sed "s|^$HOME|~|")"
   done
 }
 
@@ -913,7 +913,14 @@ cmd_refresh() {
     local dir=$(jq -r .path "$f") branch
     branch=$(current_branch "$dir"); [[ -n $branch ]] || branch=$(jq -r .branch "$f")
     local badge=$(pr_badge "$dir" "$branch")
-    local want="$TAB_MARK $name"; [[ -n $badge ]] && want+=" · $badge"
+    # A tab renamed in Rex keeps its new name as the workspace's display name;
+    # rex-ws only adds the mark and the PR state around it.
+    local display=$(jq -r '.display // .name' "$f") typed=${${current#$TAB_MARK }%% · *}
+    if [[ -n $typed && $typed != $display ]]; then
+      display=$typed
+      state_write "$f" "$(jq --arg d "$display" '.display = $d' "$f")"
+    fi
+    local want="$TAB_MARK $display"; [[ -n $badge ]] && want+=" · $badge"
     [[ $current == $want ]] || rex window rename -s "$sid" "$wid" "$want" >/dev/null 2>&1 || true
   done
 }
