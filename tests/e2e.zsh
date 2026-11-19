@@ -1,5 +1,5 @@
 #!/bin/zsh
-# End-to-end test for rex-ws. It drives the interactive prompts in real Rex
+# End-to-end test for tinyarms. It drives the interactive prompts in real Rex
 # terminals, typing answers and reading the screen like a person would, against
 # throwaway repos with a local "origin". Nothing outside a temp folder is touched.
 #
@@ -8,9 +8,9 @@
 emulate -L zsh
 setopt no_unset pipe_fail
 
-W=${0:A:h:h}/bin/rex-ws
-T=$(mktemp -d /tmp/rexws-e2e.XXXX)
-ENV=(REX_WS_HOME=$T/ws REX_WS_AGENTS_FILE=$T/agents.conf REX_WS_CONFIRM_SECONDS=1 REX_WS_ONLY_SESSIONS=rexws-test-snap GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false)
+W=${0:A:h:h}/bin/tinyarms
+T=$(mktemp -d /tmp/tinyarms-e2e.XXXX)
+ENV=(TINYARMS_HOME=$T/ws TINYARMS_AGENTS_FILE=$T/agents.conf TINYARMS_CONFIRM_SECONDS=1 TINYARMS_ONLY_SESSIONS=tinyarms-test-snap GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false)
 export $ENV
 typeset -a TEST_SESSIONS
 integer pass=0 fail=0
@@ -24,16 +24,16 @@ mkrepo() { # name
   git -C $T/src/$1 remote set-head origin main
 }
 
-# Start `rex-ws ui SUB` in its own Rex session (for New, Restore, Add Repo).
+# Start `tinyarms ui SUB` in its own Rex session (for New, Restore, Add Repo).
 # Set RESULT to a file path to test the handoff to the palette action.
 RESULT=""
 ui() { # label cwd sub
-  S=$(rex new "rexws-test-$1" -c "$2" --keep-open --json -- env $ENV WS_CWD=$2 WS_RESULT=$RESULT $W ui $3 | jq -r .session_id)
+  S=$(rex new "tinyarms-test-$1" -c "$2" --keep-open --json -- env $ENV WS_CWD=$2 WS_RESULT=$RESULT $W ui $3 | jq -r .session_id)
   TEST_SESSIONS+=$S
   B=$(rex block ls -s $S --json | jq -r '.blocks[0].block_id')
 }
 
-# Start `rex-ws ui SUB` as a floating popup over a workspace's tab, exactly the
+# Start `tinyarms ui SUB` as a floating popup over a workspace's tab, exactly the
 # way the palette action does.
 popup() { # session window sub
   local args
@@ -64,7 +64,7 @@ check() { # name command...
   if "$@"; then (( pass++ )); print -- "  ok    $name"; else (( fail++ )); print -- "  FAIL  $name"; fi
 }
 
-st() { jq -r ".$2 // empty" $T/ws/.rex-ws/$1.json }
+st() { jq -r ".$2 // empty" $T/ws/.tinyarms/$1.json }
 session_alive() { [[ -n ${1:-} ]] && rex ls --json | jq -e --arg id "$1" '.sessions[]? | select(.session_id == $id)' >/dev/null }
 session_label() { rex ls --json | jq -r --arg id "$1" '.sessions[]? | select(.session_id == $id) | .label' }
 window_label() { rex window ls -s "$1" --json 2>/dev/null | jq -r --arg id "$2" '.windows[]? | select(.window_id == $id) | .label' }
@@ -87,7 +87,7 @@ print -r -- "Shell | zsh | | " > $T/agents.conf   # one agent: New skips the pic
 mkrepo alpha; mkrepo beta; mkrepo gamma
 $W events >/dev/null 2>&1 &   # follow Rex's close events, as workspaces.lua does
 EVENTS=$!
-print "rex-ws e2e in $T"
+print "tinyarms e2e in $T"
 
 # 1. Empty picker: type a folder path, then a name with spaces and capitals.
 ui t1 $T new
@@ -141,7 +141,7 @@ check "beta gets its own session"           test -n "$BETA" -a "$BETA" != "$ALPH
 check "beta session labeled beta"           test "$(session_label $BETA)" = beta
 
 # 3b. Handoff to the palette action: the popup reports the tab it created, and
-#     `rex-ws await` (what the action runs) returns it.
+#     `tinyarms await` (what the action runs) returns it.
 mkdir -p $T/results
 RESULT=$T/results/h1.json
 $W await $RESULT > $T/results/h1.out &
@@ -246,7 +246,7 @@ check "alpha session stays (has on-call)"   session_alive $ALPHA
 check "on-call tab untouched"               window_alive $ALPHA $(st alpha--on-call window_id)
 check "state archived"                      test "$(st alpha--first-one status)" = archived
 check "worktree removed"                    test ! -e $T/ws/alpha/first-one
-check "WIP commit on branch"                eval 'git -C $T/src/alpha log -1 --format=%s first-one | grep -q "WIP: archived by rex-ws"'
+check "WIP commit on branch"                eval 'git -C $T/src/alpha log -1 --format=%s first-one | grep -q "WIP: archived by tinyarms"'
 
 # 9. Restore from the list: comes back as a tab in the alpha session.
 RESULT=$T/results/h3.json
@@ -289,9 +289,9 @@ $W refresh
 check "a rename in Rex sticks"              test "$(window_label $BETA $(st beta--b2 window_id))" = "⎇ renamed"
 check "as the display name"                 test "$(st beta--b2 display)" = renamed
 check "refresh restores session label"      test "$(session_label $BETA)" = beta
-# Rex starts background processes without rex on their PATH; rex-ws must cope.
+# Rex starts background processes without rex on their PATH; tinyarms must cope.
 rex window rename -s $BETA $(st beta--b2 window_id) "renamed-again" >/dev/null
-env -u REX_WS_REX PATH=/usr/bin:/bin:/usr/sbin:/sbin $W refresh
+env -u TINYARMS_REX PATH=/usr/bin:/bin:/usr/sbin:/sbin $W refresh
 check "refresh works without rex on PATH"   test "$(window_label $BETA $(st beta--b2 window_id))" = "⎇ renamed-again"
 check "list shows the display name"         eval '[[ $($W list) == *"b2 (renamed-again)"* ]]'
 $W archive b2 --yes >/dev/null 2>&1; $W restore b2 >/dev/null 2>&1
@@ -302,7 +302,7 @@ git -C $T/src/delta worktree add -q --no-track -b legacy $T/ws/delta/legacy orig
 LEGACY=$(rex new legacy -c $T/ws/delta/legacy --json -- zsh | jq -r .session_id)
 jq -n --arg sid $LEGACY --arg repo $T/src/delta --arg path $T/ws/delta/legacy \
   '{name:"legacy", repo:$repo, path:$path, branch:"legacy", base:"main", session_id:$sid, status:"active", created_at:"2026-11-05T00:00:00Z", archived_at:null}' \
-  > $T/ws/.rex-ws/delta--legacy.json
+  > $T/ws/.tinyarms/delta--legacy.json
 $W list >/dev/null
 check "legacy session becomes repo session" test "$(session_label $LEGACY)" = delta
 check "legacy tab labeled with its name"    test "$(window_label $LEGACY $(st delta--legacy window_id))" = "⎇ legacy"
@@ -352,11 +352,11 @@ rex window close -s $EPS $(st eps--dirty1 window_id) >/dev/null
 check "last tab closed: dirty one is kept"  wait_status eps--dirty1 closed
 check "empty repo session is closed"        wait_gone session_alive $EPS
 check "archive works on a closed one"       eval '$W archive dirty1 --yes >/dev/null 2>&1 && [[ $(st eps--dirty1 status) == archived ]]'
-check "with a WIP commit"                   eval 'git -C $T/src/eps log -1 --format=%s dirty1 | grep -q "WIP: archived by rex-ws"'
+check "with a WIP commit"                   eval 'git -C $T/src/eps log -1 --format=%s dirty1 | grep -q "WIP: archived by tinyarms"'
 
 # 17. Fail-safe: any doubt keeps the folder. Stop the event follower so only
 #     the reconcile runs below act.
-kill $EVENTS 2>/dev/null; pkill -f "rex do $T/ws/.rex-ws/events.lua" 2>/dev/null; sleep 1
+kill $EVENTS 2>/dev/null; pkill -f "rex do $T/ws/.tinyarms/events.lua" 2>/dev/null; sleep 1
 mkdir -p $T/stub
 print -l '#!/bin/sh' 'exit 1' > $T/stub/fail; chmod +x $T/stub/fail
 print -l '#!/bin/sh' 'echo "{}"' > $T/stub/garbage; chmod +x $T/stub/garbage
@@ -364,16 +364,16 @@ mkrepo zeta; $W repo add $T/src/zeta 2>/dev/null; wait_spare zeta
 for n in z1 z2 z3 z4 zkeep; do $W new zeta $n >/dev/null 2>&1; done
 ZETA=$(st zeta--z1 session_id)
 for n in z1 z2; do rex window close -s $ZETA $(st zeta--$n window_id) >/dev/null; done
-REX_WS_REX=$T/stub/fail $W reconcile
+TINYARMS_REX=$T/stub/fail $W reconcile
 check "rex failing: nothing archived"       eval '[[ $(st zeta--z1 status) == active && -d $T/ws/zeta/z1 ]]'
-REX_WS_REX=$T/stub/garbage $W reconcile
+TINYARMS_REX=$T/stub/garbage $W reconcile
 check "rex garbage: nothing archived"       eval '[[ $(st zeta--z1 status) == active && -d $T/ws/zeta/z1 ]]'
 ( cd $T/ws/zeta/z2 && exec sleep 120 ) & BUSY=$!
 sleep 0.5
-REX_WS_GIT=$T/stub/fail $W reconcile >/dev/null
+TINYARMS_GIT=$T/stub/fail $W reconcile >/dev/null
 check "git failing: folder kept"            eval '[[ $(st zeta--z1 status) == closed && -d $T/ws/zeta/z1 ]]'
 check "folder in use: kept"                 eval '[[ $(st zeta--z2 status) == closed && -d $T/ws/zeta/z2 ]]'
-check "decisions are logged"                eval 'grep -q "z2: tab closed; folder kept (in use: busy" $T/ws/.rex-ws/reconcile.log'
+check "decisions are logged"                eval 'grep -q "z2: tab closed; folder kept (in use: busy" $T/ws/.tinyarms/reconcile.log'
 kill $BUSY 2>/dev/null
 rex window close -s $ZETA $(st zeta--z3 window_id) >/dev/null
 check "open tab is never touched"           eval '[[ $(st zeta--zkeep status) == active && -d $T/ws/zeta/zkeep ]]'
@@ -381,16 +381,16 @@ $W reconcile >/dev/null
 check "clean, idle, gone: archived"         eval '[[ $(st zeta--z3 status) == archived && ! -e $T/ws/zeta/z3 ]]'
 check "open tab still untouched"            eval '[[ $(st zeta--zkeep status) == active && -d $T/ws/zeta/zkeep ]]'
 print x > $T/ws/zeta/zkeep/x.txt
-REX_WS_GIT=$T/stub/fail $W check-close $(st zeta--zkeep window_id) >/dev/null
+TINYARMS_GIT=$T/stub/fail $W check-close $(st zeta--zkeep window_id) >/dev/null
 check "close guard refuses when git fails"  test $? = 3
 
 # 18. With no event follower, the watcher's rounds still archive a closed tab.
-REX_WS_REFRESH_SECONDS=2 $W watch >/dev/null 2>&1 & WATCH=$!
-sleep 1; pkill -f "rex do $T/ws/.rex-ws/events.lua" 2>/dev/null   # watch starts a follower; stop it
+TINYARMS_REFRESH_SECONDS=2 $W watch >/dev/null 2>&1 & WATCH=$!
+sleep 1; pkill -f "rex do $T/ws/.tinyarms/events.lua" 2>/dev/null   # watch starts a follower; stop it
 rex window close -s $ZETA $(st zeta--z4 window_id) >/dev/null
 for i in {1..60}; do [[ $(st zeta--z4 status) == archived ]] && break; sleep 0.5; done
 check "watcher alone archives a closed tab" test "$(st zeta--z4 status)" = archived
-kill $WATCH 2>/dev/null; pkill -f "rex-ws watch" -P $$ 2>/dev/null
+kill $WATCH 2>/dev/null; pkill -f "tinyarms watch" -P $$ 2>/dev/null
 
 # 19. Picking the agent at New, and Restore bringing it back. A stand-in
 #     "claude" records the arguments it was started with.
@@ -401,7 +401,7 @@ agent_args() { local i; for i in {1..40}; do [[ -f $T/agent-args ]] && { cat $T/
 print -l "Claude Code | $T/agentbin/claude | $T/agentbin/claude --resume {id} | $T/agentbin/claude --continue" \
          "Plain shell |  |  | " > $T/agents-two.conf
 mkrepo eta; $W repo add $T/src/eta 2>/dev/null; wait_spare eta
-ENV_SAVED=( $ENV ); ENV=( ${ENV:#REX_WS_AGENTS_FILE=*} REX_WS_AGENTS_FILE=$T/agents-two.conf )
+ENV_SAVED=( $ENV ); ENV=( ${ENV:#TINYARMS_AGENTS_FILE=*} TINYARMS_AGENTS_FILE=$T/agents-two.conf )
 rm -f $T/agent-args
 ui t19 $T new
 expect "New workspace: pick a repo" >/dev/null; pick "^eta"   # not beta
@@ -412,19 +412,19 @@ pick ""
 check "the first is the default"            expect "Created w1"
 check "the agent is remembered"             test "$(st eta--w1 agent)" = "Claude Code"
 check "it starts fresh"                     test "$(agent_args)" = ""
-REX_WS_AGENTS_FILE=$T/agents-two.conf $W new eta w2 --agent "Plain shell" >/dev/null 2>&1
+TINYARMS_AGENTS_FILE=$T/agents-two.conf $W new eta w2 --agent "Plain shell" >/dev/null 2>&1
 check "--agent picks one without asking"    test "$(st eta--w2 agent)" = "Plain shell"
 W2B=$(rex window ls -s $(st eta--w2 session_id) --json | jq -r --arg w $(st eta--w2 window_id) '.windows[] | select(.window_id==$w) | .focused_block_id')
 w2_prog() { rex block call -s $(st eta--w2 session_id) -b $W2B process "{}" | jq -r '.foreground.argv0 | split("/") | last | ltrimstr("-")' }
 for i in {1..40}; do [[ $(w2_prog) == zsh ]] && break; sleep 0.25; done   # the wrapper hands over to the login shell
 check "a plain shell agent opens a shell"   test "$(w2_prog)" = zsh
-check "an unknown agent is refused"         eval '! REX_WS_AGENTS_FILE=$T/agents-two.conf $W new eta w3 --agent Nope >/dev/null 2>&1'
-REX_WS_AGENTS_FILE=$T/agents-two.conf $W archive w1 --yes >/dev/null 2>&1
+check "an unknown agent is refused"         eval '! TINYARMS_AGENTS_FILE=$T/agents-two.conf $W new eta w3 --agent Nope >/dev/null 2>&1'
+TINYARMS_AGENTS_FILE=$T/agents-two.conf $W archive w1 --yes >/dev/null 2>&1
 rm -f $T/agent-args
-REX_WS_AGENTS_FILE=$T/agents-two.conf $W restore w1 >/dev/null 2>&1
+TINYARMS_AGENTS_FILE=$T/agents-two.conf $W restore w1 >/dev/null 2>&1
 check "restore continues the folder's latest" test "$(agent_args)" = "--continue"
-REX_WS_AGENTS_FILE=$T/agents-two.conf $W archive w1 --yes >/dev/null 2>&1
-REX_WS_AGENTS_FILE=$T/agents-two.conf $W archive w2 --yes >/dev/null 2>&1
+TINYARMS_AGENTS_FILE=$T/agents-two.conf $W archive w1 --yes >/dev/null 2>&1
+TINYARMS_AGENTS_FILE=$T/agents-two.conf $W archive w2 --yes >/dev/null 2>&1
 ENV=( $ENV_SAVED )
 
 # 20. Agents switch branches. The PR badge, Archive and Restore follow the
@@ -434,7 +434,7 @@ $W new theta t1 >/dev/null 2>&1
 git -C $T/ws/theta/t1 switch -q -c agent-branch
 print -l '#!/bin/sh' '[ "$3" = agent-branch ] && echo '"'"'{"number":7,"state":"OPEN","isDraft":false}'"'"' && exit 0' 'exit 1' > $T/stub/gh; chmod +x $T/stub/gh
 THETA=$(st theta--t1 session_id)
-REX_WS_GH=$T/stub/gh $W refresh
+TINYARMS_GH=$T/stub/gh $W refresh
 check "badge uses the current branch"       test "$(window_label $THETA $(st theta--t1 window_id))" = "⎇ t1 · PR#7 open"
 print work > $T/ws/theta/t1/work.txt; git -C $T/ws/theta/t1 add -A; git -C $T/ws/theta/t1 commit -qm work
 $W archive t1 --yes >/dev/null 2>&1
@@ -448,7 +448,7 @@ $W archive t1 --yes >/dev/null 2>&1
 #     shell in the workspace; only the user closes it.
 mkrepo iota; $W repo add $T/src/iota 2>/dev/null; wait_spare iota
 print -r -- "Quitter | true | | " > $T/agents-quit.conf   # "true" exits at once
-REX_WS_AGENTS_FILE=$T/agents-quit.conf $W new iota quits >/dev/null 2>&1
+TINYARMS_AGENTS_FILE=$T/agents-quit.conf $W new iota quits >/dev/null 2>&1
 sleep 3
 IOTA=$(st iota--quits session_id)
 check "tab survives the agent exiting"      window_alive $IOTA $(st iota--quits window_id)
@@ -458,10 +458,10 @@ check "it's a shell in the workspace"       eval '[[ $(rex block call -s $IOTA -
 $W archive quits --yes >/dev/null 2>&1
 
 # 22. Resuming Claude after a (simulated) server restart. Rex brings panes
-#     back itself, as shells in their folders; rex-ws resumes Claude in them.
+#     back itself, as shells in their folders; tinyarms resumes Claude in them.
 # Stop every background process this test started, so none saves behind the
 # test's back.
-kill $(<$T/ws/.rex-ws/events.pid) 2>/dev/null; pkill -f "rex do $T/ws/.rex-ws/events.lua" 2>/dev/null; sleep 0.5
+kill $(<$T/ws/.tinyarms/events.pid) 2>/dev/null; pkill -f "rex do $T/ws/.tinyarms/events.lua" 2>/dev/null; sleep 0.5
 # A stand-in that looks exactly like Claude from outside: the pane's process
 # is named claude and carries the same arguments. It logs its folder and
 # arguments, then waits.
@@ -477,12 +477,12 @@ chmod +x $T/fxbin/fx
 FXSTUB=$T/fxbin/fx
 print -l "Claude Code | $STUB | $STUB --resume {id} | $STUB --continue" \
          "fx | $FXSTUB | $FXSTUB session resume {id} | $FXSTUB session resume last" > $T/agents-snap.conf
-export REX_WS_AGENTS_FILE=$T/agents-snap.conf
-SNAPREPO=rexws-test-snap-repo
+export TINYARMS_AGENTS_FILE=$T/agents-snap.conf
+SNAPREPO=tinyarms-test-snap-repo
 mkrepo $SNAPREPO; $W repo add $T/src/$SNAPREPO 2>/dev/null; wait_spare $SNAPREPO
 $W new $SNAPREPO wsx --agent "Claude Code" >/dev/null 2>&1
 # A plain session: one pane running Claude from its shell, one idle shell.
-PLAIN=$(rex new rexws-test-snap-plain -c $T/src/alpha --json | jq -r .session_id)
+PLAIN=$(rex new tinyarms-test-snap-plain -c $T/src/alpha --json | jq -r .session_id)
 PB=$(rex block ls -s $PLAIN --json | jq -r '.blocks[0].block_id')
 IDLE=$(rex split -s $PLAIN -b $PB --split=right --focus=false --json | jq -r '.block_ids[0]')
 FXB=$(rex split -s $PLAIN -b $PB --split=below --focus=false --json | jq -r '.block_ids[0]')
@@ -490,7 +490,7 @@ sleep 1; rex send -s $PLAIN -b $PB -- "$STUB --resume conv-plain"$'\r'
 rex send -s $PLAIN -b $FXB -- "cd $T/src/beta && $FXSTUB --resume"$'\r'
 sleep 2
 $W snapshot
-SNAP=$T/ws/.rex-ws/snapshot.json
+SNAP=$T/ws/.tinyarms/snapshot.json
 check "save lists the panes running agents" test "$(jq '.panes | length' $SNAP)" = 3
 check "with each pane's conversation"       eval '[[ $(jq -r ".panes[] | select(.block_id==\"$PB\") | .conversation" $SNAP) == conv-plain ]]'
 check "including under the tab wrapper"     eval '[[ $(jq -r ".panes[] | select(.where==\"$SNAPREPO / wsx\") | .agent" $SNAP) == "Claude Code" ]]'
@@ -507,15 +507,15 @@ simulate_restart() {
   : > $T/agent-log
 }
 revive_popup() {
-  HOST=$(rex new rexws-test-host --json | jq -r .session_id); TEST_SESSIONS+=$HOST; sleep 1
-  REX_WS_PROMPT_SESSION=$HOST $W revive-prompt
-  S=$HOST; B=$(rex block ls -s $HOST --json | jq -r '.blocks[] | select(.label == "rex-ws revive") | .block_id')
+  HOST=$(rex new tinyarms-test-host --json | jq -r .session_id); TEST_SESSIONS+=$HOST; sleep 1
+  TINYARMS_PROMPT_SESSION=$HOST $W revive-prompt
+  S=$HOST; B=$(rex block ls -s $HOST --json | jq -r '.blocks[] | select(.label == "tinyarms revive") | .block_id')
 }
 simulate_restart
 $W snapshot   # the first save on the "new" server notices the restart
-check "restart sets the old list aside"     test -f $T/ws/.rex-ws/revive.json
+check "restart sets the old list aside"     test -f $T/ws/.tinyarms/revive.json
 revive_popup
-check "popup lists where Claude was"        expect "rexws-test-snap-plain / "
+check "popup lists where Claude was"        expect "tinyarms-test-snap-plain / "
 check "popup flags itself as waiting"       eval '[[ $(rex block call -s $S -b $B program_status "{}" | jq -r "[.records[] | select(.state == \"blocked\")] | length") -ge 1 ]]'
 check "including the workspace tab"         expect "$SNAPREPO / wsx"
 type_line "y"
@@ -524,7 +524,7 @@ for i in {1..20}; do [[ $(wc -l < $T/agent-log 2>/dev/null) -ge 3 ]] && break; s
 check "in the plain pane, in its folder"    eval 'grep -q "/src/alpha|--resume conv-plain" $T/agent-log'
 check "the workspace tab continues latest"  eval 'grep -q "$SNAPREPO/wsx|--continue" $T/agent-log'
 check "fx continues its folder's latest"    eval 'grep -q "^fx|.*/src/beta|session resume last" $T/agent-log'
-check "the pending list is cleared"         test ! -f $T/ws/.rex-ws/revive.json
+check "the pending list is cleared"         test ! -f $T/ws/.tinyarms/revive.json
 
 # Safety: a pane in another folder, or busy, is skipped. Declining keeps the list.
 $W snapshot; simulate_restart
@@ -533,18 +533,18 @@ WB=$(rex window ls -s $(st $SNAPREPO--wsx session_id) --json | jq -r --arg w $(s
 rex send -s $(st $SNAPREPO--wsx session_id) -b $WB -- "sleep 300"$'\r'   # the workspace pane is busy
 sleep 1
 # A list still pending from an older restart is replaced by the newer one.
-print -r -- '{"instance":"ancient","saved_at":"2026-01-01T00:00:00Z","panes":[{"where":"stale"}]}' > $T/ws/.rex-ws/revive.json
+print -r -- '{"instance":"ancient","saved_at":"2026-01-01T00:00:00Z","panes":[{"where":"stale"}]}' > $T/ws/.tinyarms/revive.json
 $W snapshot
-check "a newer restart replaces a stale list" test "$(jq -r .instance $T/ws/.rex-ws/revive.json)" = an-older-server
+check "a newer restart replaces a stale list" test "$(jq -r .instance $T/ws/.tinyarms/revive.json)" = an-older-server
 revive_popup
 expect "Resume Claude" >/dev/null; type_line "n"
-check "declining explains how to resume"    expect "Run 'rex-ws revive'"
-check "declined list is kept"               test -f $T/ws/.rex-ws/revive.declined.json
+check "declining explains how to resume"    expect "Run 'tinyarms revive'"
+check "declined list is kept"               test -f $T/ws/.tinyarms/revive.declined.json
 OUT=$($W revive 2>&1)
-check "a moved pane is skipped"             eval '[[ $OUT == *"Skipped rexws-test-snap-plain / "*"different folder"* ]]'
+check "a moved pane is skipped"             eval '[[ $OUT == *"Skipped tinyarms-test-snap-plain / "*"different folder"* ]]'
 check "a busy pane is skipped"              eval '[[ $OUT == *"Skipped $SNAPREPO / wsx: something is running"* ]]'
 check "nothing was typed into them"         eval '! grep -qE "conv-plain|/wsx[|]" $T/agent-log'
-check "rex-ws revive clears what it used"   test ! -f $T/ws/.rex-ws/revive.declined.json
+check "tinyarms revive clears what it used"   test ! -f $T/ws/.tinyarms/revive.declined.json
 rex send-key -s $(st $SNAPREPO--wsx session_id) -b $WB ctrl+c
 # The same conversation listed for two panes is resumed only once.
 pkill -f "claude -e sleep" 2>/dev/null; sleep 1; : > $T/agent-log
@@ -580,9 +580,9 @@ print -l '#!/bin/zsh' \
   '  *) exit 1 ;;' \
   'esac' > $T/ghbin/gh
 chmod +x $T/ghbin/gh
-export REX_WS_GH=$T/ghbin/gh
+export TINYARMS_GH=$T/ghbin/gh
 $W repo add $T/src/prrepo 2>/dev/null; wait_spare prrepo
-OUT=$(REX_WS_AGENTS_FILE=$T/agents.conf $W new https://github.com/test-owner/prrepo/pull/42 2>&1)
+OUT=$(TINYARMS_AGENTS_FILE=$T/agents.conf $W new https://github.com/test-owner/prrepo/pull/42 2>&1)
 check "a PR URL creates a workspace"        eval '[[ $OUT == *"Created feat-pr-branch on feat/pr-branch (PR #42)"* ]]'
 check "named after the PR's branch"         test "$(st prrepo--feat-pr-branch branch)" = feat/pr-branch
 check "on the PR's latest commit"           test "$(git -C $T/ws/prrepo/feat-pr-branch rev-parse HEAD)" = $PRTIP
@@ -592,8 +592,8 @@ check "and the PR number remembered"        test "$(st prrepo--feat-pr-branch pr
 OUT=$($W new https://github.com/test-owner/prrepo/pull/42/ 2>&1)
 check "the same PR again points to it"      eval '[[ $OUT == *"already open as '"'"'feat-pr-branch'"'"'"* ]]'
 check "fork PRs are refused with a hint"    eval '! OUT=$($W new https://github.com/test-owner/prrepo/pull/43 2>&1) && [[ $OUT == *"comes from a fork"* ]]'
-check "an unknown repo says how to add it"  eval '! OUT=$($W new https://github.com/someone/else/pull/1 2>&1) && [[ $OUT == *"rex-ws repo add"* ]]'
-ENV+=( REX_WS_GH=$T/ghbin/gh )   # the popup gets only what the test passes it
+check "an unknown repo says how to add it"  eval '! OUT=$($W new https://github.com/someone/else/pull/1 2>&1) && [[ $OUT == *"tinyarms repo add"* ]]'
+ENV+=( TINYARMS_GH=$T/ghbin/gh )   # the popup gets only what the test passes it
 ui t23 $T new
 expect "New workspace: pick a repo" >/dev/null
 check "the picker says PR URLs work"        expect "paste a PR URL"
@@ -602,7 +602,7 @@ check "a pasted PR URL creates it"          expect "Created other-pr on other-pr
 check "no name prompt for PRs"              eval '! screen | grep -q "Workspace name for"'
 $W archive other-pr --yes >/dev/null 2>&1
 ui t23b $T new
-expect "New workspace: pick a repo" >/dev/null; pick "^prrepo"   # not rexws-test-snap-repo
+expect "New workspace: pick a repo" >/dev/null; pick "^prrepo"   # not tinyarms-test-snap-repo
 expect "Workspace name, branch or PR URL for prrepo:" >/dev/null; type_line "https://github.com/test-owner/prrepo/pull/44"
 check "a PR URL as the name works too"      expect "Restored 'other-pr'"   # archived just above
 ui t23c $T new
@@ -613,7 +613,7 @@ $W archive feat-pr-branch --yes >/dev/null 2>&1; $W archive other-pr --yes >/dev
 OUT=$($W new https://github.com/test-owner/prrepo/pull/42 2>&1)
 check "an archived PR workspace is restored" eval '[[ $OUT == *"restoring '"'"'feat-pr-branch'"'"'"* && $(st prrepo--feat-pr-branch status) == active ]]'
 $W archive feat-pr-branch --yes >/dev/null 2>&1
-unset REX_WS_GH; ENV=( ${ENV:#REX_WS_GH=*} )
+unset TINYARMS_GH; ENV=( ${ENV:#TINYARMS_GH=*} )
 
 check "ready checkouts aren't workspaces"    eval '! $W list | grep -q spares'
 wait_spare delta
@@ -621,13 +621,13 @@ $W repo rm delta >/dev/null
 check "repo rm removes its ready checkout"  test ! -e $T/ws/.spares/delta
 
 # Clean up: archive everything, close test sessions, remove the temp folder.
-for f in $T/ws/.rex-ws/*.json(N); do
+for f in $T/ws/.tinyarms/*.json(N); do
   [[ $(jq -r .status $f) == active ]] && $W archive $(jq -r .name $f) --yes >/dev/null 2>&1
 done
 for s in $TEST_SESSIONS; do rex kill $s >/dev/null 2>&1; done
-kill $EVENTS 2>/dev/null; pkill -f "rex do $T/ws/.rex-ws/events.lua" 2>/dev/null
+kill $EVENTS 2>/dev/null; pkill -f "rex do $T/ws/.tinyarms/events.lua" 2>/dev/null
 check "cleanup closed all repo sessions"    eval '! session_alive $ALPHA && ! session_alive $BETA && ! session_alive $LEGACY'
-if (( fail == 0 )); then [[ $T == /tmp/rexws-e2e.* ]] && rm -rf -- $T; else print -- "kept $T for inspection"; fi
+if (( fail == 0 )); then [[ $T == /tmp/tinyarms-e2e.* ]] && rm -rf -- $T; else print -- "kept $T for inspection"; fi
 
 print -- "\n$pass passed, $fail failed"
 (( fail == 0 ))

@@ -1,21 +1,21 @@
 #!/bin/zsh
-# rex-ws: Conductor-style git worktree workspaces for Rex.
+# tinyarms: Conductor-style git worktree workspaces for Rex.
 #
-#   rex-ws new [REPO] [NAME] [--agent NAME]   create a worktree off the latest origin/main and open an agent in it
-#   rex-ws archive [NAME] [--yes]    WIP-commit unsaved work, remove the worktree (keeping the branch), close the session
-#   rex-ws restore [NAME]            recreate the worktree and resume Claude's conversation
-#   rex-ws list                      list workspaces (active, closed with unsaved work, or archived)
-#   rex-ws repo add PATH...          add repos (folder paths) to the New Workspace picker
-#   rex-ws repo rm NAME|PATH         remove a repo from the picker
-#   rex-ws repo ls                   list the picker's repos
-#   rex-ws refresh                   update tab labels with PR number and state once
-#   rex-ws spare REPO                build REPO's ready checkout if it's missing
-#   rex-ws watch                     keep refreshing labels in the background (one instance)
-#   rex-ws ui new|archive|restore|add-repo   interactive wrapper used by the Rex palette popups
+#   tinyarms new [REPO] [NAME] [--agent NAME]   create a worktree off the latest origin/main and open an agent in it
+#   tinyarms archive [NAME] [--yes]    WIP-commit unsaved work, remove the worktree (keeping the branch), close the session
+#   tinyarms restore [NAME]            recreate the worktree and resume Claude's conversation
+#   tinyarms list                      list workspaces (active, closed with unsaved work, or archived)
+#   tinyarms repo add PATH...          add repos (folder paths) to the New Workspace picker
+#   tinyarms repo rm NAME|PATH         remove a repo from the picker
+#   tinyarms repo ls                   list the picker's repos
+#   tinyarms refresh                   update tab labels with PR number and state once
+#   tinyarms spare REPO                build REPO's ready checkout if it's missing
+#   tinyarms watch                     keep refreshing labels in the background (one instance)
+#   tinyarms ui new|archive|restore|add-repo   interactive wrapper used by the Rex palette popups
 #
 # Settings (environment):
-#   REX_WS_HOME   where worktrees live (default ~/rex-workspaces)
-#   REX_WS_AGENTS_FILE  the agents New Workspace offers (default ~/.config/rex-ws/agents.conf)
+#   TINYARMS_HOME   where worktrees live (default ~/rex-workspaces)
+#   TINYARMS_AGENTS_FILE  the agents New Workspace offers (default ~/.config/tinyarms/agents.conf)
 
 SELF=${0:A}
 emulate -L zsh
@@ -25,27 +25,27 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 # Processes Rex starts from init.lua don't get the rex CLI on their PATH. Find
 # it, or every Rex query from the background would fail.
-if [[ -z ${REX_WS_REX:-} ]] && ! command -v rex >/dev/null; then
+if [[ -z ${TINYARMS_REX:-} ]] && ! command -v rex >/dev/null; then
   for c in "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex" \
            /Applications/Rex*.app/Contents/Helpers/*/Contents/MacOS/rex(N); do
     if [[ -x $c ]]; then export PATH="${c:h}:$PATH"; break; fi
   done
 fi
 
-WS_HOME=${REX_WS_HOME:-$HOME/rex-workspaces}
-STATE_DIR=$WS_HOME/.rex-ws
+WS_HOME=${TINYARMS_HOME:-$HOME/rex-workspaces}
+STATE_DIR=$WS_HOME/.tinyarms
 REPOS_FILE=$STATE_DIR/repos  # one repo folder per line
 # Workspace tabs are labeled "⎇ name", or "⎇ name · PR#123 open", to set them
 # apart from your own tabs.
 TAB_MARK='⎇'
-REFRESH_SECONDS=${REX_WS_REFRESH_SECONDS:-60}
+REFRESH_SECONDS=${TINYARMS_REFRESH_SECONDS:-60}
 
 mkdir -p "$STATE_DIR"
 
 # Tests point these at failing stubs to check that errors never delete anything.
-rex() { command ${REX_WS_REX:-rex} "$@" }
+rex() { command ${TINYARMS_REX:-rex} "$@" }
 
-die() { print -u2 -- "rex-ws: $*"; return 1 }
+die() { print -u2 -- "tinyarms: $*"; return 1 }
 info() { print -- "$*" }
 
 # ---------- state ----------
@@ -86,7 +86,7 @@ find_ws() { # [name]
     local p=$(jq -r .path "$f")
     [[ $dir == $p || $dir == $p/* ]] && { print -- $f; return 0 }
   done
-  die "not inside a workspace; pass its name (see 'rex-ws list')"
+  die "not inside a workspace; pass its name (see 'tinyarms list')"
 }
 
 # ---------- repos ----------
@@ -108,7 +108,7 @@ add_repo() { # folder -> prints the repo's main checkout
   local dir; dir=$(expand_path "$1")
   [[ -d $dir ]] || die "$1 isn't a folder"
   local repo; repo=$(repo_of "$dir") || die "$1 isn't inside a git repo"
-  git -C "$repo" remote get-url origin >/dev/null 2>&1 || print -u2 -- "rex-ws: warning: ${repo:t} has no 'origin' remote, so New Workspace can't fetch it"
+  git -C "$repo" remote get-url origin >/dev/null 2>&1 || print -u2 -- "tinyarms: warning: ${repo:t} has no 'origin' remote, so New Workspace can't fetch it"
   if ! list_repos | grep -qxF -- "$repo"; then
     print -r -- "$repo" >> "$REPOS_FILE"
     print -u2 -- "Added ${repo/#$HOME/~} to the picker."
@@ -121,16 +121,16 @@ cmd_repo() {
   local sub=${1:-ls}; shift || true
   case $sub in
     add)
-      (( $# )) || die "usage: rex-ws repo add PATH..."
+      (( $# )) || die "usage: tinyarms repo add PATH..."
       local p; for p in "$@"; do add_repo "$p" >/dev/null; done ;;
     rm|remove)
-      (( $# == 1 )) || die "usage: rex-ws repo rm NAME|PATH"
+      (( $# == 1 )) || die "usage: tinyarms repo rm NAME|PATH"
       local target=$1 r keep=() found=0
       [[ $target == */* || $target == \~* ]] && target=$(expand_path "$target")
       for r in ${(f)"$(list_repos)"}; do
         if [[ $r == $target || ${r:t} == $target ]]; then found=1; remove_spare "$r"; else keep+=$r; fi
       done
-      (( found )) || die "'$1' isn't in the picker (see 'rex-ws repo ls')"
+      (( found )) || die "'$1' isn't in the picker (see 'tinyarms repo ls')"
       print -l -- $keep > "$REPOS_FILE.tmp.$$" && mv "$REPOS_FILE.tmp.$$" "$REPOS_FILE"
       info "Removed $1 from the picker." ;;
     ls|list)
@@ -319,7 +319,7 @@ open_workspace() { # repo name path command...
   local sid json wid
   # Keep the tab when the agent exits (Ctrl-C, /exit, a crash): drop into a
   # shell in the workspace instead, so only the user closes the tab.
-  local -a cmd=( sh -c '"$@"; exec "${SHELL:-/bin/zsh}" -l' rex-ws-agent "$@" )
+  local -a cmd=( sh -c '"$@"; exec "${SHELL:-/bin/zsh}" -l' tinyarms-agent "$@" )
   set -- "${cmd[@]}"
   sid=$(repo_session "$repo")
   if [[ -n $sid ]]; then
@@ -356,7 +356,7 @@ close_workspace() { # session_id window_id
 # Remote Control. Otherwise try directly, which needs Remote Control.
 select_session() { # session_id window_id name
   if [[ -n ${WS_RESULT:-} ]]; then
-    # popup_block lets rex-ws.lua recognize Enter pressed in this popup.
+    # popup_block lets tinyarms.lua recognize Enter pressed in this popup.
     jq -n --arg sid "$1" --arg wid "$2" --arg pb "${REX_BLOCK:-}" --arg name "$3" \
       '{session_id:$sid, window_id:$wid, popup_block:$pb, name:$name}' > "$WS_RESULT.tmp" && mv "$WS_RESULT.tmp" "$WS_RESULT"
     JUMP_NAME=$3
@@ -390,7 +390,7 @@ record_branch() { # statefile
 # "continue" resumes the latest session in the current folder; it's used when
 # a session's id isn't known. An empty start command opens a plain shell.
 
-AGENTS_FILE=${REX_WS_AGENTS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/rex-ws/agents.conf}
+AGENTS_FILE=${TINYARMS_AGENTS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/tinyarms/agents.conf}
 
 default_agents() {
   cat <<'CONF'
@@ -521,7 +521,7 @@ dir_use() { # dir
 # Whether dir has work that deleting it would lose: "clean", "unsaved", or
 # "unknown" when git fails. Uncommitted changes and unpushed commits count.
 dir_saved() { # dir statefile
-  local g=${REX_WS_GIT:-git} dirty ahead
+  local g=${TINYARMS_GIT:-git} dirty ahead
   dirty=$(command $g -C "$1" status --porcelain 2>/dev/null) || { print unknown; return }
   [[ -n $dirty ]] && { print unsaved; return }
   if command $g -C "$1" rev-parse --quiet --verify '@{u}' >/dev/null 2>&1; then
@@ -546,7 +546,7 @@ reconcile_once() {
   done
   (( ${#candidates} )) || return 0
   # Ask again a little later: one answer isn't enough to delete anything.
-  sleep ${REX_WS_CONFIRM_SECONDS:-5}
+  sleep ${TINYARMS_CONFIRM_SECONDS:-5}
   for f in $candidates; do
     [[ $(jq -r .status "$f") == active ]] || continue   # archived or restored meanwhile
     local sid=$(jq -r .session_id "$f") wid=$(jq -r '.window_id // empty' "$f")
@@ -620,8 +620,8 @@ for _, ev in ipairs({ "session_view_changed", "session_label_changed", "window_l
 end
 LUA
   print -- "$(date -u +%FT%TZ) starting (pid $$)" >> "$STATE_DIR/events.log"
-  rex do "$script" --all >> "$STATE_DIR/events.log" 2>&1
-  print -- "$(date -u +%FT%TZ) rex do exited with $?" >> "$STATE_DIR/events.log"
+  # Become rex do, so the pid in events.pid is the process to stop.
+  exec ${TINYARMS_REX:-rex} do "$script" --all >> "$STATE_DIR/events.log" 2>&1
 }
 
 # Wait for a popup to hand over its new tab, print it, and remove the file.
@@ -659,11 +659,11 @@ cmd_new_pr() { # url [agent]
   local -a parts=( ${(s:/:)${url#https://github.com/}} )
   local owner=$parts[1] gh_repo=$parts[2] number=$parts[4]
   local repo; repo=$(repo_for_github "$owner" "$gh_repo") ||
-    die "no repo in the picker has origin github.com/$owner/$gh_repo; add its folder with: rex-ws repo add PATH"
-  local pr; pr=$(cd "$repo" && command ${REX_WS_GH:-gh} pr view "$number" --repo "$owner/$gh_repo" \
+    die "no repo in the picker has origin github.com/$owner/$gh_repo; add its folder with: tinyarms repo add PATH"
+  local pr; pr=$(cd "$repo" && command ${TINYARMS_GH:-gh} pr view "$number" --repo "$owner/$gh_repo" \
     --json number,title,state,headRefName,baseRefName,isCrossRepository 2>/dev/null) || die "couldn't look up $url with gh"
   [[ $(jq -r .isCrossRepository <<<"$pr") == false ]] ||
-    die "PR #$number comes from a fork, which rex-ws doesn't check out; use gh pr checkout $number in a workspace"
+    die "PR #$number comes from a fork, which tinyarms doesn't check out; use gh pr checkout $number in a workspace"
   info "PR #$number: $(jq -r .title <<<"$pr") ($(jq -r .headRefName <<<"$pr"))"
   open_branch_workspace "$repo" "$(jq -r .headRefName <<<"$pr")" "$(jq -r .baseRefName <<<"$pr")" "$agent_choice" "$number"
 }
@@ -691,7 +691,7 @@ open_branch_workspace() { # repo branch base [agent] [pr]
   local name=$(slugify "${branch//\//-}")
   local dir=$WS_HOME/${repo:t}/$name sf=$(state_file "$repo" "$name")
   [[ -e $dir ]] && die "$dir already exists"
-  [[ -e $sf ]] && die "a workspace named '$name' already exists for ${repo:t} (archived? try 'rex-ws restore $name')"
+  [[ -e $sf ]] && die "a workspace named '$name' already exists for ${repo:t} (archived? try 'tinyarms restore $name')"
 
   local agent; agent=$(pick_agent "$agent_choice") || return 1
   local how
@@ -735,7 +735,7 @@ place_worktree() { # repo dir label switch_args add_args
   if spare_ready "$repo" && git -C "$repo" worktree move "$sp" "$dir" 2>/dev/null; then
     info "Switching the ready checkout to $label…"
     git -C "$dir" -c checkout.workers=0 switch --quiet $sw && return 0
-    print -u2 -- "rex-ws: the ready checkout couldn't switch; making a fresh one"
+    print -u2 -- "tinyarms: the ready checkout couldn't switch; making a fresh one"
     git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1
   fi
   info "Checking out a fresh copy (no ready checkout yet)…"
@@ -759,7 +759,7 @@ cmd_new() {
     repo=$(add_repo "$repo") || return 1
   else
     local r found=""; for r in ${(f)"$(list_repos)"}; do [[ ${r:t} == $repo ]] && { found=$r; break }; done
-    [[ -n $found ]] || die "no repo named '$1' in the picker; add it with: rex-ws repo add PATH"
+    [[ -n $found ]] || die "no repo named '$1' in the picker; add it with: tinyarms repo add PATH"
     repo=$found
   fi
   if [[ -z $name ]]; then
@@ -822,7 +822,7 @@ cmd_archive() {
         [[ $reply == [yY]* ]] || { info "Not archived."; return 1 }
       fi
       if [[ -n $(git -C "$dir" status --porcelain) ]]; then
-        git -C "$dir" add -A && git -C "$dir" commit --quiet --no-verify -m "WIP: archived by rex-ws" || die "WIP commit failed"
+        git -C "$dir" add -A && git -C "$dir" commit --quiet --no-verify -m "WIP: archived by tinyarms" || die "WIP commit failed"
         info "Saved WIP commit $(git -C "$dir" rev-parse --short HEAD)."
       fi
     fi
@@ -832,7 +832,7 @@ cmd_archive() {
   git -C "$repo" worktree prune
   local wid=$(jq -r '.window_id // empty' "$sf")
   state_write "$sf" "$(jq --arg now "$(date -u +%FT%TZ)" '.status="archived" | .archived_at=$now | .session_id=null | .window_id=null' "$sf")"
-  info "Archived '$ws_name'. Branch '$(jq -r .branch "$sf")' is kept. Restore with: rex-ws restore $ws_name"
+  info "Archived '$ws_name'. Branch '$(jq -r .branch "$sf")' is kept. Restore with: tinyarms restore $ws_name"
   close_workspace "$sid" "$wid"
 }
 
@@ -887,7 +887,7 @@ cmd_list() {
 
 pr_badge() { # dir branch -> "PR#123 open" or ""
   local json
-  json=$(cd "$1" && command ${REX_WS_GH:-gh} pr view "$2" --json number,state,isDraft 2>/dev/null) || return 0
+  json=$(cd "$1" && command ${TINYARMS_GH:-gh} pr view "$2" --json number,state,isDraft 2>/dev/null) || return 0
   local state=$(jq -r '.state | ascii_downcase' <<<"$json")
   [[ $(jq -r .isDraft <<<"$json") == true && $state == open ]] && state=draft
   print -- "PR#$(jq -r .number <<<"$json") $state"
@@ -909,12 +909,12 @@ cmd_refresh() {
     local sid=$(jq -r .session_id "$f") wid=$(jq -r '.window_id // empty' "$f") name=$(jq -r .name "$f")
     [[ -n $wid ]] || continue
     local current=$(rex window ls -s "$sid" --json 2>/dev/null | jq -r --arg id "$wid" '.windows[]? | select(.window_id == $id) | .label')
-    [[ -n $current ]] || continue  # tab was closed outside rex-ws
+    [[ -n $current ]] || continue  # tab was closed outside tinyarms
     local dir=$(jq -r .path "$f") branch
     branch=$(current_branch "$dir"); [[ -n $branch ]] || branch=$(jq -r .branch "$f")
     local badge=$(pr_badge "$dir" "$branch")
     # A tab renamed in Rex keeps its new name as the workspace's display name;
-    # rex-ws only adds the mark and the PR state around it.
+    # tinyarms only adds the mark and the PR state around it.
     local display=$(jq -r '.display // .name' "$f") typed=${${current#$TAB_MARK }%% · *}
     if [[ -n $typed && $typed != $display ]]; then
       display=$typed
@@ -979,7 +979,7 @@ cmd_ui() {
   if [[ -n ${WS_RESULT:-} ]]; then
     trap 'ui_done; exit 130' INT TERM HUP
   fi
-  print -- "\e]2;rex-ws $sub\a"
+  print -- "\e]2;tinyarms $sub\a"
   local rc=0
   case $sub in
     new) cmd_new "$@" || rc=$? ;;
@@ -1004,13 +1004,13 @@ cmd_ui() {
 
 # ---------- resuming agents after a restart ----------
 # Rex restores sessions, tabs and panes across a server restart (same IDs,
-# same folders), but each pane comes back as a fresh shell. rex-ws remembers
+# same folders), but each pane comes back as a fresh shell. tinyarms remembers
 # which panes were running Claude and, after a restart, offers to resume each
 # conversation in its pane.
 
 SNAPSHOT=$STATE_DIR/snapshot.json          # panes running Claude on this server
 REVIVE=$STATE_DIR/revive.json              # the same, from before a restart, awaiting an answer
-DECLINED=$STATE_DIR/revive.declined.json   # what was declined, for `rex-ws revive` later
+DECLINED=$STATE_DIR/revive.declined.json   # what was declined, for `tinyarms revive` later
 
 server_instance() { rex whoami --json 2>/dev/null | jq -r '.instance_id // empty' }
 
@@ -1029,11 +1029,11 @@ revive_check() {
   if [[ $(jq '.panes | length' "$SNAPSHOT") -gt 0 ]]; then mv -f "$SNAPSHOT" "$REVIVE"; else rm -f "$SNAPSHOT"; fi
 }
 
-# Sessions to save. Tests restrict this with REX_WS_ONLY_SESSIONS=<prefix>;
-# otherwise test sessions (rexws-test-*) are skipped.
+# Sessions to save. Tests restrict this with TINYARMS_ONLY_SESSIONS=<prefix>;
+# otherwise test sessions (tinyarms-test-*) are skipped.
 session_saved() { # label
-  if [[ -n ${REX_WS_ONLY_SESSIONS:-} ]]; then [[ $1 == ${REX_WS_ONLY_SESSIONS}* ]]
-  else [[ $1 != rexws-test-* ]]; fi
+  if [[ -n ${TINYARMS_ONLY_SESSIONS:-} ]]; then [[ $1 == ${TINYARMS_ONLY_SESSIONS}* ]]
+  else [[ $1 != tinyarms-test-* ]]; fi
 }
 
 # The configured agent running in a pane, as "pid<TAB>name": the pane's process
@@ -1146,15 +1146,15 @@ cmd_revive_prompt() {
   local i sid wid
   for i in {1..120}; do
     [[ -f $REVIVE ]] || return 0
-    sid=${REX_WS_PROMPT_SESSION:-$(rex ls --json 2>/dev/null | jq -r '.sessions[-1].session_id // empty')}
+    sid=${TINYARMS_PROMPT_SESSION:-$(rex ls --json 2>/dev/null | jq -r '.sessions[-1].session_id // empty')}
     if [[ -n $sid ]]; then
       wid=$(rex api call -s "$sid" session.view '{}' 2>/dev/null | jq -r '.active_window_id // empty')
       if [[ -n $wid ]]; then
-        # Popups start with Rex's environment; carry rex-ws's own settings over.
-        local -a settings=( ${(f)"$(env | grep '^REX_WS_' | grep -v '^REX_WS_PROMPT_SESSION=')"} "REX_WS_HOME=$WS_HOME" )
+        # Popups start with Rex's environment; carry tinyarms's own settings over.
+        local -a settings=( ${(f)"$(env | grep '^TINYARMS_' | grep -v '^TINYARMS_PROMPT_SESSION=')"} "TINYARMS_HOME=$WS_HOME" )
         local cmd=$(jq -nc --args '$ARGS.positional' -- env $settings "$SELF" ui revive)
         rex api call -s "$sid" session.new_layer "$(jq -nc --arg w "$wid" --argjson cmd "$cmd" --arg home "$HOME" \
-          '{window_id: $w, bounds: [0.15, 0.15, 0.7, 0.6], focus: true, layout: {block: {flavor: "com.superlogical.terminal.shell", label: "rex-ws revive", options: {cwd: $home, command: $cmd}}}}')" >/dev/null && return 0
+          '{window_id: $w, bounds: [0.15, 0.15, 0.7, 0.6], focus: true, layout: {block: {flavor: "com.superlogical.terminal.shell", label: "tinyarms revive", options: {cwd: $home, command: $cmd}}}}')" >/dev/null && return 0
       fi
     fi
     sleep 2
@@ -1166,14 +1166,14 @@ cmd_revive_ui() {
   local n=$(jq '.panes | length' "$REVIVE")
   # Flag this pane as waiting on you (Rex's program status), so the question
   # shows in the Activity sidebar and as a notification, wherever it opened.
-  printf '\e]7501;state=blocked:kind=question:app=rex-ws:msg=%s\e\\' "$(print -rn -- "Resume $n coding agents after the restart?" | base64 | tr -d '\n')"
+  printf '\e]7501;state=blocked:kind=question:app=tinyarms:msg=%s\e\\' "$(print -rn -- "Resume $n coding agents after the restart?" | base64 | tr -d '\n')"
   print -- "Rex restarted. Coding agents were running in these panes (saved $(jq -r '.saved_at | sub("T"; " ") | sub("Z"; " UTC")' "$REVIVE")):\n"
   jq -r '.panes[] | "  \(.where)  (\(.agent // "Claude Code"))"' "$REVIVE"
   print -n -- "\nResume them in all $n? [Y/n] "
   local reply; read -r reply
   if [[ $reply == [nN]* ]]; then
     mv "$REVIVE" "$DECLINED"
-    info "Not resumed. Run 'rex-ws revive' to resume them later."
+    info "Not resumed. Run 'tinyarms revive' to resume them later."
     return 0
   fi
   cmd_revive "$REVIVE"
@@ -1201,7 +1201,7 @@ main() {
     revive-prompt) cmd_revive_prompt ;;
     ui) cmd_ui "$@" ;;
     help|-h|--help) sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//' ;;
-    *) die "unknown command '$cmd' (see rex-ws help)" ;;
+    *) die "unknown command '$cmd' (see tinyarms help)" ;;
   esac
 }
 

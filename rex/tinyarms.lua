@@ -1,15 +1,15 @@
--- rex-ws: Conductor-style git worktree workspaces for Rex.
+-- tinyarms: Conductor-style git worktree workspaces for Rex.
 --
 -- In init.lua:
 --
---   require("rex-ws").setup{}
+--   require("tinyarms").setup{}
 --
 -- Options, all optional:
 --
---   bin          path to the rex-ws CLI (default ~/.local/bin/rex-ws)
+--   bin          path to the tinyarms CLI (default ~/.local/bin/tinyarms)
 --   rex          path to the rex CLI, for processes Rex starts without it on
---                their PATH (install.sh fills this in; rex-ws also looks for it)
---   home         where workspaces live (default $REX_WS_HOME or ~/rex-workspaces)
+--                their PATH (install.sh fills this in; tinyarms also looks for it)
+--   home         where workspaces live (default $TINYARMS_HOME or ~/rex-workspaces)
 --   keys         true for the default shortcuts, false for none, or a table
 --                such as { new = "ctrl+cmd+n", jump = false } to change some
 --   guard_close  true to make cmd+w and alt+cmd+w refuse to close a workspace
@@ -18,7 +18,7 @@
 --   background   false to skip the background process that keeps tab labels
 --                and closed tabs up to date (default true)
 --
--- The logic lives in the rex-ws CLI. These actions open it in a floating popup.
+-- The logic lives in the tinyarms CLI. These actions open it in a floating popup.
 
 local M = {}
 
@@ -35,10 +35,10 @@ local default_keys = {
 function M.setup(opts)
   opts = opts or {}
   local home = os.getenv("HOME")
-  local bin = opts.bin or (home .. "/.local/bin/rex-ws")
-  local ws_home = opts.home or os.getenv("REX_WS_HOME") or (home .. "/rex-workspaces")
-  local env = { REX_WS_HOME = ws_home, REX_WS_REX = opts.rex }
-  local last_tab = ws_home .. "/.rex-ws/last-tab.json"
+  local bin = opts.bin or (home .. "/.local/bin/tinyarms")
+  local ws_home = opts.home or os.getenv("TINYARMS_HOME") or (home .. "/rex-workspaces")
+  local env = { TINYARMS_HOME = ws_home, TINYARMS_REX = opts.rex }
+  local last_tab = ws_home .. "/.tinyarms/last-tab.json"
 
   -- The directory of the focused pane, so New Workspace can offer its repo first.
   local function focused_cwd(ctx)
@@ -59,13 +59,13 @@ function M.setup(opts)
       focus = true,
       layout = rex.layout.block{
         flavor = terminal .. ".shell",
-        label = "rex-ws " .. sub,
+        label = "tinyarms " .. sub,
         options = {
           cwd = cwd,
           command = {
             "env",
-            "REX_WS_HOME=" .. ws_home,
-            "REX_WS_REX=" .. (opts.rex or ""),
+            "TINYARMS_HOME=" .. ws_home,
+            "TINYARMS_REX=" .. (opts.rex or ""),
             "WS_CWD=" .. cwd,
             "WS_SESSION=" .. (ctx.session_id or ""),
             "WS_WINDOW=" .. window_id,
@@ -79,7 +79,7 @@ function M.setup(opts)
   end
 
   rex.action{
-    name = "ws_new",
+    name = "tinyarms_new",
     title = "New Workspace",
     description = "Create a git worktree off the latest origin/main and open Claude in it",
     category = "Workspaces",
@@ -91,7 +91,7 @@ function M.setup(opts)
   }
 
   rex.action{
-    name = "ws_jump",
+    name = "tinyarms_jump",
     title = "Go to New Workspace",
     description = "Switch to the workspace tab last created or restored",
     category = "Workspaces",
@@ -107,7 +107,7 @@ function M.setup(opts)
   }
 
   rex.action{
-    name = "ws_archive",
+    name = "tinyarms_archive",
     title = "Archive Workspace",
     description = "Save unsaved work, remove this workspace's worktree, keep the branch",
     category = "Workspaces",
@@ -116,7 +116,7 @@ function M.setup(opts)
   }
 
   rex.action{
-    name = "ws_restore",
+    name = "tinyarms_restore",
     title = "Restore Workspace",
     description = "Bring back an archived workspace and resume its Claude conversation",
     category = "Workspaces",
@@ -125,7 +125,7 @@ function M.setup(opts)
   }
 
   rex.action{
-    name = "ws_add_repo",
+    name = "tinyarms_add_repo",
     title = "Add Repo to Workspaces",
     description = "Add a repo folder to the New Workspace picker",
     category = "Workspaces",
@@ -140,7 +140,7 @@ function M.setup(opts)
     if type(opts.keys) == "table" then
       for k, v in pairs(opts.keys) do keys[k] = v end
     end
-    local actions = { new = "ws_new", jump = "ws_jump", archive = "ws_archive", restore = "ws_restore", add_repo = "ws_add_repo" }
+    local actions = { new = "tinyarms_new", jump = "tinyarms_jump", archive = "tinyarms_archive", restore = "tinyarms_restore", add_repo = "tinyarms_add_repo" }
     for k, action in pairs(actions) do
       if keys[k] then rex.bind(keys[k], action) end
     end
@@ -149,7 +149,7 @@ function M.setup(opts)
   -- Close guard: closing a workspace tab with unsaved work is refused and
   -- opens the Archive prompt instead. Anything else closes as usual. Closes
   -- that skip these keys, like the tab's close button, can't be intercepted;
-  -- rex-ws handles them afterwards.
+  -- tinyarms handles them afterwards.
   if opts.guard_close then
     local function window_of(view, block_id)
       for _, w in ipairs(view.windows or {}) do
@@ -165,7 +165,7 @@ function M.setup(opts)
     end
 
     rex.action{
-      name = "ws_guard_close",
+      name = "tinyarms_guard_close",
       title = "Close (Checking Workspaces)",
       description = "Close, but refuse to close a workspace tab that has unsaved work",
       category = "Workspaces",
@@ -187,15 +187,15 @@ function M.setup(opts)
       end,
     }
 
-    rex.bind("cmd+w", "ws_guard_close", { action = "client.close" })
-    rex.bind("alt+cmd+w", "ws_guard_close", { action = "client.tab.close" })
+    rex.bind("cmd+w", "tinyarms_guard_close", { action = "client.close" })
+    rex.bind("alt+cmd+w", "tinyarms_guard_close", { action = "client.tab.close" })
   end
 
   -- Background: tab labels with PR state, and handling of tabs closed outside
   -- Archive. Both exit at once if a copy is already running, so reloading the
   -- config is safe.
   if opts.background ~= false then
-    -- rex-ws start detaches them from Rex, which can kill processes it started.
+    -- tinyarms start detaches them from Rex, which can kill processes it started.
     -- Don't wait for it: Rex gives loading the config only a short deadline.
     rex.exec.start({ bin, "start" }, { detach = true, stdout = false, stderr = false, env = env })
   end
