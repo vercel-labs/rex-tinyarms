@@ -154,3 +154,7 @@ This stops the background processes, removes the `init.lua` line and the links, 
 ## Test
 
 `zsh tests/e2e.zsh` drives every prompt in real Rex terminals, using throwaway repos with a local origin and stand-ins for `gh` and the agents. It also simulates failures, like Rex or git erroring, to check that nothing is deleted on doubt. It touches nothing outside a temp folder.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
