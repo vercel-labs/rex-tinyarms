@@ -39,9 +39,9 @@ cd ~/src/rex-tinyarms
 tinyarms repo add ~/src/my-repo
 ```
 
-`install.sh` links `tinyarms` into `~/.local/bin` and `tinyarms.lua` into your Rex config folder, adds one line to `init.lua` (backing it up first), and reloads Rex.
+`install.sh` links `tinyarms` into `~/.local/bin` and `tinyarms.lua` into your Rex config folder, adds `require("tinyarms")` to `init.lua` (backing it up first), and reloads Rex.
 
-To update, run `git pull && ./install.sh`. Rerunning is safe and keeps options such as `guard_close`. If you used tinyarms under its old name, rex-ws, the same command migrates your install: it replaces the old links and `init.lua` line, and moves the state and config folders.
+To update, run `git pull && ./install.sh`. Rerunning is safe: it keeps `--guard-close` and never touches your settings (see Settings), and restarts the background processes on the new code. If you used tinyarms under its old name, rex-ws, the same command migrates your install: it replaces the old links and `init.lua` line, and moves the state and config folders.
 
 ## Use
 
@@ -52,11 +52,12 @@ To update, run `git pull && ./install.sh`. Rerunning is safe and keeps options s
 | Go to New Workspace | ctrl+cmd+g | |
 | Archive Workspace | ctrl+cmd+a | `tinyarms archive [NAME] [--yes]` |
 | Restore Workspace | ctrl+cmd+r | `tinyarms restore [NAME]` |
+| Forget an archived workspace | | `tinyarms forget NAME` |
 | Resume agents after a restart | (popup) | `tinyarms revive` |
 | Add Repo to Workspaces | (palette) | `tinyarms repo add PATH...` |
 | List workspaces | | `tinyarms list` |
 
-New Workspace's repo picker lists the repos you added; `tinyarms repo ls` and `tinyarms repo rm` manage them, and typing a folder path into the picker adds one. The picker and the Restore list take arrow keys, clicks (double-click to pick) and typing to filter.
+New Workspace's repo picker lists the repos you added; `tinyarms repo ls` and `tinyarms repo rm` manage them, and typing a folder path into the picker adds one. Each repo has a key made from its path, such as `Vercel-vercel` for `~/Vercel/vercel`, so two repos with the same folder name never mix. On the command line, a repo is its key, its path, or its folder name when only one repo has it. The picker and the Restore list take arrow keys, clicks (double-click to pick) and typing to filter.
 
 ### New Workspace
 
@@ -66,7 +67,7 @@ After you pick a repo, type one of these:
 - **An existing branch.** It opens as is. A branch that only exists on origin is fetched and tracked, so pushes go back to it.
 - **A PR URL** for that repo, as below.
 
-Then pick the agent. The workspace is checked out to `~/rex-workspaces/<repo>/<name>` and opens as a tab in the repo's session. Each repo keeps one ready checkout in `~/rex-workspaces/.spares/`, so New only rewrites the files that changed: about 4 seconds instead of 13 on a 69,000-file repo, at the cost of one extra checkout on disk per repo.
+Then pick the agent. The workspace is checked out to `~/rex-workspaces/<repo key>/<name>` and opens as a tab in the repo's session, which is named after the repo's folder (or its key, when two repos share a folder name). If a step fails or you press Ctrl-C, New removes what it made so far, so you can simply try again. Each repo keeps one ready checkout in `~/rex-workspaces/.spares/`, so New only rewrites the files that changed: about 4 seconds instead of 13 on a 69,000-file repo, at the cost of one extra checkout on disk per repo.
 
 ### Pull requests
 
@@ -82,29 +83,31 @@ Paste a PR URL into the repo picker (or at the name prompt, for that repo), or p
 
 ### Archive and Restore
 
-- **Archive** warns about uncommitted or unpushed work. If you confirm, it saves uncommitted changes as a WIP commit, removes the folder, keeps the branch, and closes the tab. The repo's session closes with its last tab.
+- **Archive** warns about uncommitted or unpushed work. If you confirm, it saves uncommitted changes as a WIP commit, removes the folder, keeps the branch, and closes the tab. The repo's session closes with its last tab. It refuses while the workspace isn't on a branch (detached HEAD) or is in the middle of a rebase, merge, cherry-pick or revert, since removing the folder then could lose commits.
 - **Restore** recreates the folder at the same path on the branch the workspace was last on, opens its tab, and starts its agent with the agent's continue command, which resumes the folder's latest session.
+- **Forget** removes an archived workspace from the Restore list and leaves its branch alone. An archived workspace whose branch was deleted, or renamed, is forgotten by itself, and logged.
+- When two repos have a workspace with the same name, name one as `REPO-KEY/NAME`, such as `tinyarms archive Vercel-vercel/twin`.
 
 ## Agents
 
 New Workspace asks which agent to start. The list lives in `~/.config/tinyarms/agents.conf`, created with these defaults on first use. Edit it to reorder, remove or add agents:
 
 ```
-# name       | start  | resume, {id} is the session | continue the folder's latest session
-Claude Code  | claude | claude --resume {id}        | claude --continue
-Codex        | codex  | codex resume {id}           | codex resume --last
-pi           | pi     | pi --session {id}           | pi --continue
-fx           | fx     | fx session resume {id}      | fx session resume last
-System shell |        |                             |
+# name       | start  | resume, {id} is the session | continue the folder's latest session | other session id flags
+Claude Code  | claude | claude --resume {id}        | claude --continue      | -r
+Codex        | codex  | codex resume {id}           | codex resume --last    |
+pi           | pi     | pi --session {id}           | pi --continue          |
+fx           | fx     | fx session resume {id}      | fx session resume last |
+System shell |        |                             |                        |
 ```
 
-The first agent is the default. With only one agent listed, New skips the question; `--agent NAME` picks one from the CLI. An empty start command opens a plain shell. tinyarms recognizes a running agent by its program name, including behind a launcher that runs it after `--` (like pi's sandbox), and reads its session id from its command line using the word before `{id}` in the resume command.
+The first agent is the default. With only one agent listed, New skips the question; `--agent NAME` picks one from the CLI. An empty start command opens a plain shell. tinyarms recognizes a running agent by its program name, including behind a launcher that runs it after `--` (like pi's sandbox), and reads its session id from its command line: the word after the one before `{id}` in the resume command, or after one of the flags in the last column.
 
 ## Agents resume after a restart
 
-Rex brings your sessions, tabs and panes back after a reboot or server restart, in their folders, but every pane comes back as a plain shell. tinyarms remembers which panes were running an agent, and which session each was running, and saves that after every change.
+Rex brings your sessions, tabs and panes back after a reboot or server restart, in their folders, but every pane comes back as a plain shell. tinyarms remembers which panes were running an agent, and which session each was running. It saves that when the layout changes and once a minute; a pane that doesn't answer keeps what was saved for it before.
 
-After a restart, a popup lists those panes and asks whether to resume them. It marks itself as waiting for you, so it shows in the Activity sidebar and as a notification, whichever session it opened in. tinyarms types the agent's resume command into a pane, or its continue command when no session id is known, only if the pane is in the same folder as before and sitting at a shell. Each session is resumed in one pane only. If you answer No, `tinyarms revive` resumes them later. If the server restarts again before you answer, the newer list replaces the older one.
+After a restart, a popup lists those panes and asks whether to resume them. It marks itself as waiting for you, so it shows in the Activity sidebar and as a notification, whichever session it opened in. tinyarms types the agent's resume command into a pane, or its continue command when no session id is known, only if the pane is in the same folder as before and sitting at a shell. A session with a known id is resumed in one pane only; panes without one each continue their own folder's latest session. If you answer No, `tinyarms revive` resumes them later. If the server restarts again before you answer, the newer list replaces the older one.
 
 The list lives in `~/rex-workspaces/.tinyarms/snapshot.json`. Sessions named `tinyarms-test-*` aren't saved.
 
@@ -118,13 +121,20 @@ Tabs closed any other way, like the close button or Close Session, are handled a
 2. No process on the machine has its working directory inside the folder.
 3. git shows no uncommitted changes and no unpushed commits.
 
-If any check fails or can't run, the folder is kept and the workspace is marked "closed", ready for Restore. Every decision goes to `~/rex-workspaces/.tinyarms/reconcile.log`.
+If any check fails or can't run, the folder is kept and the workspace is marked "closed", ready for Restore. Right after the Rex server restarts, tinyarms waits a round before trusting it. A server still restoring its sessions after that could make a clean, idle folder look closed; then only the folder goes, and Restore brings it back from its branch. Every decision goes to `~/rex-workspaces/.tinyarms/reconcile.log`.
 
-## Options
+## Settings
 
-`install.sh` writes `require("tinyarms").setup{ ... }` into `init.lua`. Edit it to change:
+tinyarms reads two files in `~/.config/tinyarms`. `install.lua` belongs to `install.sh`, which rewrites it on every install with where the `tinyarms` and `rex` commands are. `settings.lua` is yours: `install.sh` creates it once with commented examples and never changes it, and what you set there wins. Reload Rex's config after editing it.
 
-| Option | Default | |
+```lua
+return {
+  guard_close = true,
+  keys = { jump = false },
+}
+```
+
+| Setting | Default | |
 | --- | --- | --- |
 | `bin` | `~/.local/bin/tinyarms` | Path to the CLI |
 | `rex` | found by `install.sh` | Path to the rex CLI, for processes Rex starts without it on their PATH |
@@ -141,7 +151,7 @@ Environment variables: `TINYARMS_HOME` (where workspaces live), `TINYARMS_AGENTS
 ./uninstall.sh
 ```
 
-This stops the background processes, removes the `init.lua` line and the links, and leaves your workspaces and branches alone.
+This stops the background processes, removes the `init.lua` line, the links and `install.lua`, and leaves your `settings.lua`, workspaces and branches alone.
 
 ## Limits
 
@@ -150,6 +160,7 @@ This stops the background processes, removes the `init.lua` line and the links, 
 - Files your repo's `.gitignore` excludes, such as `.env` files, don't count as unsaved work, so Archive and closed-tab handling delete them along with the folder.
 - Rex can't intercept a tab's close button, so those closes are handled after the fact, as described above.
 - `rex config check` runs `init.lua`, which starts tinyarms's background processes if they aren't already running.
+- Background processes never start the Rex server themselves; while it's down, they wait.
 
 ## Test
 

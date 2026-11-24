@@ -1,26 +1,32 @@
 -- tinyarms: Conductor-style git worktree workspaces for Rex.
 --
--- In init.lua:
+-- init.lua loads it with one line, which install.sh adds:
 --
---   require("tinyarms").setup{}
+--   require("tinyarms")
 --
--- Options, all optional:
+-- Settings come from two files in ~/.config/tinyarms:
+--
+--   install.lua   written by install.sh on every install: where the tinyarms
+--                 and rex commands are, and its --guard-close flag
+--   settings.lua  yours: created once with commented examples, never
+--                 overwritten. What you set here wins.
+--
+-- Settings, all optional:
 --
 --   bin          path to the tinyarms CLI (default ~/.local/bin/tinyarms)
 --   rex          path to the rex CLI, for processes Rex starts without it on
---                their PATH (install.sh fills this in; tinyarms also looks for it)
+--                their PATH
 --   home         where workspaces live (default $TINYARMS_HOME or ~/rex-workspaces)
 --   keys         true for the default shortcuts, false for none, or a table
 --                such as { new = "ctrl+cmd+n", jump = false } to change some
 --   guard_close  true to make cmd+w and alt+cmd+w refuse to close a workspace
 --                tab with unsaved work (default false; replaces Rex's own
 --                bindings for those keys)
---   background   false to skip the background process that keeps tab labels
---                and closed tabs up to date (default true)
+--   background   false to skip the background process that keeps tab labels,
+--                closed tabs and the list of running agents up to date
+--                (default true)
 --
 -- The logic lives in the tinyarms CLI. These actions open it in a floating popup.
-
-local M = {}
 
 local terminal = "com.superlogical.terminal"
 
@@ -32,8 +38,7 @@ local default_keys = {
   add_repo = false,
 }
 
-function M.setup(opts)
-  opts = opts or {}
+local function setup(opts)
   local home = os.getenv("HOME")
   local bin = opts.bin or (home .. "/.local/bin/tinyarms")
   local ws_home = opts.home or os.getenv("TINYARMS_HOME") or (home .. "/rex-workspaces")
@@ -67,7 +72,6 @@ function M.setup(opts)
             "TINYARMS_HOME=" .. ws_home,
             "TINYARMS_REX=" .. (opts.rex or ""),
             "WS_CWD=" .. cwd,
-            "WS_SESSION=" .. (ctx.session_id or ""),
             "WS_WINDOW=" .. window_id,
             "WS_RESULT=" .. (result or ""),
             bin, "ui", sub,
@@ -81,7 +85,7 @@ function M.setup(opts)
   rex.action{
     name = "tinyarms_new",
     title = "New Workspace",
-    description = "Create a git worktree off the latest origin/main and open Claude in it",
+    description = "Open a git worktree on a new branch, an existing branch or a PR, running the agent you pick",
     category = "Workspaces",
     keywords = "worktree branch conductor",
     -- The popup records the tab it creates. The action returns at once
@@ -118,7 +122,7 @@ function M.setup(opts)
   rex.action{
     name = "tinyarms_restore",
     title = "Restore Workspace",
-    description = "Bring back an archived workspace and resume its Claude conversation",
+    description = "Bring back an archived workspace and resume its agent",
     category = "Workspaces",
     keywords = "worktree reopen conductor history",
     run = function(ctx) popup(ctx, "restore", last_tab) end,
@@ -151,16 +155,20 @@ function M.setup(opts)
   -- that skip these keys, like the tab's close button, can't be intercepted;
   -- tinyarms handles them afterwards.
   if opts.guard_close then
+    -- The tab holding block_id, how many panes it has, and the kind of layer
+    -- the block is in. Floating layers, like a popup, aren't panes: closing
+    -- the last pane closes the tab even with one open, and closing a popup
+    -- never closes the tab.
     local function window_of(view, block_id)
       for _, w in ipairs(view.windows or {}) do
-        local n, found = 0, false
+        local n, kind = 0, nil
         for _, layer in ipairs(w.layers or {}) do
           for _, b in ipairs(layer.blocks or {}) do
-            n = n + 1
-            if b.block_id == block_id then found = true end
+            if layer.kind == "tiled" then n = n + 1 end
+            if b.block_id == block_id then kind = layer.kind end
           end
         end
-        if found then return w, n end
+        if kind then return w, n, kind end
       end
     end
 
@@ -173,9 +181,9 @@ function M.setup(opts)
       run = function(ctx, args)
         local action = args.action or "client.close"
         local view = rex.session.view{}
-        local w, blocks = nil, 0
-        if view and ctx.block_id then w, blocks = window_of(view, ctx.block_id) end
-        local closes_tab = action == "client.tab.close" or blocks <= 1
+        local w, panes, kind
+        if view and ctx.block_id then w, panes, kind = window_of(view, ctx.block_id) end
+        local closes_tab = action == "client.tab.close" or (kind == "tiled" and panes <= 1)
         if w and closes_tab then
           local r = rex.exec({ bin, "check-close", w.window_id }, { timeout = 10, env = env })
           if r and r.code == 3 then
@@ -201,4 +209,23 @@ function M.setup(opts)
   end
 end
 
-return M
+-- Settings: install.lua, then settings.lua on top. A missing file is fine;
+-- a broken one is an error, so a typo never silently drops a setting.
+local function load_settings()
+  local dir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/tinyarms/"
+  local opts = {}
+  for _, name in ipairs({ "install.lua", "settings.lua" }) do
+    local f = io.open(dir .. name, "r")
+    if f then
+      f:close()
+      local chunk, err = loadfile(dir .. name)   -- Rex runs Lua 5.1
+      if not chunk then error("tinyarms: " .. err, 0) end
+      local t = chunk()
+      if type(t) ~= "table" then error("tinyarms: " .. dir .. name .. " must return a table", 0) end
+      for k, v in pairs(t) do opts[k] = v end
+    end
+  end
+  return opts
+end
+
+setup(load_settings())

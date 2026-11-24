@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Install tinyarms: link the CLI onto your PATH, link the Lua module into your
-# Rex config folder, and load it from init.lua. Safe to run again.
+# Rex config folder, write ~/.config/tinyarms/install.lua, and load it from
+# init.lua. Safe to run again.
 #
 #   ./install.sh [--guard-close] [--no-reload]
 #
@@ -69,18 +70,62 @@ ln -sf "$REPO/bin/tinyarms" "$BIN_DIR/tinyarms"
 ln -sf "$REPO/rex/tinyarms.lua" "$CONFIG_DIR/tinyarms.lua"
 say "Linked $BIN_DIR/tinyarms and $CONFIG_DIR/tinyarms.lua"
 
-# ---- init.lua
-# Keep options set by an earlier install, so updating doesn't turn them off.
-if [[ -f $INIT ]] && grep 'require("tinyarms")' "$INIT" | grep -q 'guard_close = true'; then guard=1; fi
-opts="bin = \"$BIN_DIR/tinyarms\", rex = \"$(command -v rex)\""
-(( guard )) && opts+=", guard_close = true"
-line="require(\"tinyarms\").setup{ $opts }"
+# ---- settings
+# install.lua is ours, rewritten every time. settings.lua is the user's: made
+# once, never touched again, and it wins over install.lua.
+TA_CONF=${XDG_CONFIG_HOME:-$HOME/.config}/tinyarms
+mkdir -p "$TA_CONF"
+# --guard-close stays on for later installs, so updating never turns it off.
+if [[ -f $TA_CONF/install.lua ]] && grep -q 'guard_close = true' "$TA_CONF/install.lua"; then guard=1; fi
+{
+  print -r -- "-- Written by tinyarms' install.sh on every install; put your own settings in settings.lua."
+  print -r -- "return {"
+  print -r -- "  bin = \"$BIN_DIR/tinyarms\","
+  print -r -- "  rex = \"$(command -v rex)\","
+  (( guard )) && print -r -- "  guard_close = true,"
+  print -r -- "}"
+} > "$TA_CONF/install.lua"
+
+# An init.lua line from before these files may carry settings: guard_close
+# moves to settings.lua, anything else the user has to move by hand.
+old_line=""
+[[ -f $INIT ]] && old_line=$(grep 'require("tinyarms")\.setup' "$INIT" || true)
+if [[ ! -f $TA_CONF/settings.lua ]]; then
+  old_guard="  -- guard_close = true,"
+  [[ $old_line == *'guard_close = true'* ]] && old_guard="  guard_close = true,"
+  cat > "$TA_CONF/settings.lua" <<EOF
+-- Your tinyarms settings. install.sh created this file and never changes it.
+-- What you set here wins over install.lua. Reload Rex's config after a change.
+return {
+  -- Where workspaces live.
+  -- home = os.getenv("HOME") .. "/rex-workspaces",
+
+  -- Shortcuts: false for none, or change some (false turns one off).
+  -- keys = { new = "ctrl+cmd+n", jump = "ctrl+cmd+g", archive = "ctrl+cmd+a", restore = "ctrl+cmd+r" },
+
+  -- Make cmd+w and alt+cmd+w refuse to close a workspace tab with unsaved work.
+$old_guard
+
+  -- Turn off PR labels, closed-tab handling and saving running agents.
+  -- background = false,
+}
+EOF
+  say "Created $TA_CONF/settings.lua for your settings"
+fi
+if [[ -n $old_line ]]; then
+  rest=${old_line#*setup\{}; rest=${rest%\}*}
+  rest=$(print -r -- "$rest" | tr ',' '\n' | grep -vE '^[[:space:]]*(bin|rex|guard_close)[[:space:]]*=' | grep -v '^[[:space:]]*$' || true)
+  [[ -z $rest ]] || say "note: move these settings from your old init.lua line into $TA_CONF/settings.lua:
+$rest"
+fi
+
+# ---- init.lua: one line, everything else lives in the files above
+line='require("tinyarms")'
 if [[ ! -f $INIT ]]; then
   print -l -- '-- Rex configuration. See https://www.superlogical.com/rex/docs/customize/config' '' "$line" > "$INIT"
   say "Created $INIT"
 elif grep -q 'require("tinyarms")' "$INIT"; then
-  current=$(grep 'require("tinyarms")' "$INIT")
-  if [[ $current != $line ]]; then
+  if [[ $(grep 'require("tinyarms")' "$INIT") != $line ]]; then
     cp "$INIT" "$INIT.bak-tinyarms"
     tmp=$(mktemp)
     awk -v line="$line" '/require\("tinyarms"\)/ { print line; next } { print }' "$INIT" > "$tmp" && cat "$tmp" > "$INIT" && command rm -f -- "$tmp"
@@ -93,6 +138,16 @@ else
 fi
 
 rex config check "$INIT" >/dev/null || fail "rex config check failed for $INIT; your previous file is in init.lua.bak-tinyarms"
+
+# Stop the background processes, so the reload below starts them on this
+# code. Only after the check: a broken config must not leave them stopped.
+state=${TINYARMS_HOME:-$HOME/rex-workspaces}/.tinyarms
+for p in watch events; do   # not a revive prompt: it may be waiting on you
+  [[ -f $state/$p.pid ]] || continue
+  pid=$(<$state/$p.pid) what="tinyarms $p"
+  [[ $p == events ]] && what="do $state/events.lua"
+  if [[ $(ps -o command= -p "$pid" 2>/dev/null) == *"$what"* ]]; then kill "$pid" 2>/dev/null || true; fi
+done
 
 if (( reload )); then
   rex config reload >/dev/null && say "Reloaded Rex's config."

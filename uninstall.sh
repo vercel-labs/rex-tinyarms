@@ -22,7 +22,9 @@ say() { print -- "$*" }
 # Stop background processes (their pid files are in the state folder).
 for p in watch events; do
   f=$STATE_DIR/$p.pid
-  [[ -f $f ]] && kill "$(<$f)" 2>/dev/null && say "Stopped tinyarms $p"
+  # Only the job the file is for: a pid reused after a reboot may be another program.
+  what="tinyarms $p"; [[ $p == events ]] && what="do $STATE_DIR/events.lua"
+  [[ -f $f && $(ps -o command= -p "$(<$f)" 2>/dev/null) == *"$what"* ]] && kill "$(<$f)" 2>/dev/null && say "Stopped tinyarms $p"
 done
 pkill -f "rex do $STATE_DIR/events.lua" 2>/dev/null   # followers from before they recorded their own pid
 
@@ -38,6 +40,10 @@ fi
 for link in "$BIN_DIR/tinyarms" "$CONFIG_DIR/tinyarms.lua"; do
   [[ -L $link && $(readlink "$link") == $REPO/* ]] && command rm -f -- "$link" && say "Removed $link"
 done
+
+# install.lua is install.sh's; settings.lua is yours and stays.
+TA_CONF=${XDG_CONFIG_HOME:-$HOME/.config}/tinyarms
+[[ -f $TA_CONF/install.lua ]] && command rm -f -- "$TA_CONF/install.lua" && say "Removed $TA_CONF/install.lua"
 
 (( reload )) && rex config reload >/dev/null 2>&1 && say "Reloaded Rex's config."
 

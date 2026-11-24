@@ -1,25 +1,25 @@
 #!/bin/zsh
 # tinyarms: Conductor-style git worktree workspaces for Rex.
 #
-#   tinyarms new [REPO] [NAME] [--agent NAME]   create a worktree off the latest origin/main and open an agent in it
-#   tinyarms archive [NAME] [--yes]    WIP-commit unsaved work, remove the worktree (keeping the branch), close the session
-#   tinyarms restore [NAME]            recreate the worktree and resume Claude's conversation
+#   tinyarms new [REPO] [NAME|BRANCH|PR-URL] [--agent NAME]
+#                                      open a workspace: a new branch from origin/main, an existing branch, or a PR
+#   tinyarms archive [NAME] [--yes]    save unsaved work as a WIP commit, remove the folder (keeping the branch), close the tab
+#   tinyarms restore [NAME]            recreate an archived workspace and resume its agent
+#   tinyarms forget NAME               remove an archived workspace's record (its branch is untouched)
 #   tinyarms list                      list workspaces (active, closed with unsaved work, or archived)
-#   tinyarms repo add PATH...          add repos (folder paths) to the New Workspace picker
-#   tinyarms repo rm NAME|PATH         remove a repo from the picker
-#   tinyarms repo ls                   list the picker's repos
-#   tinyarms refresh                   update tab labels with PR number and state once
-#   tinyarms spare REPO                build REPO's ready checkout if it's missing
-#   tinyarms watch                     keep refreshing labels in the background (one instance)
-#   tinyarms ui new|archive|restore|add-repo   interactive wrapper used by the Rex palette popups
+#   tinyarms revive                    resume the agents that ran before a restart
+#   tinyarms repo add PATH...          add repos to the New Workspace picker
+#   tinyarms repo rm KEY|NAME|PATH     remove a repo from the picker
+#   tinyarms repo ls                   list the picker's repos and their keys
 #
 # Settings (environment):
-#   TINYARMS_HOME   where worktrees live (default ~/rex-workspaces)
+#   TINYARMS_HOME         where workspaces live (default ~/rex-workspaces)
 #   TINYARMS_AGENTS_FILE  the agents New Workspace offers (default ~/.config/tinyarms/agents.conf)
 
 SELF=${0:A}
 emulate -L zsh
 setopt err_return pipe_fail no_unset typeset_silent
+zmodload zsh/system   # zsystem flock: kernel locks, released when their holder exits
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
@@ -42,20 +42,52 @@ REFRESH_SECONDS=${TINYARMS_REFRESH_SECONDS:-60}
 
 mkdir -p "$STATE_DIR"
 
+# Background commands set this to --autostart=false: they must never start a
+# Rex server, whose empty session list would look like every tab had closed.
+REX_FLAGS=()
 # Tests point these at failing stubs to check that errors never delete anything.
-rex() { command ${TINYARMS_REX:-rex} "$@" }
+rex() { command ${TINYARMS_REX:-rex} $REX_FLAGS "$@" }
+
+# Run as the only copy of a background job: hold NAME.lock until this process
+# ends, including across exec. Fails if another copy holds it. The kernel
+# drops the lock however the holder ends, so it never goes stale.
+only_one() { # name
+  local f=$STATE_DIR/$1.lock
+  : >> "$f"
+  zsystem flock -t 0 -e -f ONLY_ONE_FD "$f" 2>/dev/null
+}
 
 die() { print -u2 -- "tinyarms: $*"; return 1 }
 info() { print -- "$*" }
 
 # ---------- state ----------
-# One JSON file per workspace: $STATE_DIR/<repo>--<name>.json
+# One JSON file per workspace: $STATE_DIR/<repo key>--<name>.json
 
-state_file() { print -- "$STATE_DIR/${1:t}--$2.json" }
+state_file() { print -- "$STATE_DIR/$(repo_key "$1")--$2.json" }
 
-state_write() { # file json
+state_write() { # file json: write a new record
   local tmp="$1.tmp.$$"
   print -r -- "$2" > "$tmp" && mv "$tmp" "$1"
+}
+
+# Change a record: apply a jq filter to what it holds now, under one lock, so
+# two processes changing the same record never undo each other.
+state_update() { # file filter [jq args...]
+  local f=$1 filter=$2 fd json; shift 2
+  : >> "$STATE_DIR/state.lock"   # zsystem flock locks a file; it doesn't make one
+  zsystem flock -t 30 -f fd "$STATE_DIR/state.lock" || die "couldn't lock the workspace records"
+  {
+    json=$(jq "$@" "$filter" "$f") && state_write "$f" "$json"
+  } always {
+    zsystem flock -u $fd
+  }
+}
+
+state_remove() { # file: delete a record, under the same lock as changes to it
+  local fd
+  : >> "$STATE_DIR/state.lock"
+  zsystem flock -t 30 -f fd "$STATE_DIR/state.lock" || die "couldn't lock the workspace records"
+  { rm -f -- "$1" } always { zsystem flock -u $fd }
 }
 
 state_all() { # prints every state file
@@ -63,26 +95,30 @@ state_all() { # prints every state file
   for f in "$STATE_DIR"/*--*.json(N); do print -- "$f"; done
 }
 
-# Find a workspace state file by name, session id, or directory.
+# Find a workspace state file by name (or REPO-KEY/NAME), session id, or directory.
 find_ws() { # [name]
   local want=${1:-} f
   if [[ -n $want ]]; then
+    if [[ $want == ?*/?* && -f $STATE_DIR/${want%%/*}--${want#*/}.json ]]; then
+      print -- "$STATE_DIR/${want%%/*}--${want#*/}.json"; return 0
+    fi
     local -a hits=()
-    for f in $(state_all); do
+    for f in ${(f)"$(state_all)"}; do
       [[ $(jq -r .name "$f") == "$want" ]] && hits+=$f
     done
     (( ${#hits} == 1 )) && { print -- $hits[1]; return 0 }
-    (( ${#hits} > 1 )) && die "more than one workspace is named '$want': ${(j:, :)${hits:t:r}}"
+    local -a both=( ${hits:t:r} ); both=( ${both/--//} )
+    (( ${#hits} > 1 )) && die "more than one workspace is named '$want'; use one of: ${(j:, :)both}"
     die "no workspace named '$want'"
     return 1
   fi
   if [[ -n ${WS_WINDOW:-} ]]; then
-    for f in $(state_all); do
+    for f in ${(f)"$(state_all)"}; do
       [[ $(jq -r .window_id "$f") == "$WS_WINDOW" && $(jq -r .status "$f") == active ]] && { print -- $f; return 0 }
     done
   fi
   local dir=${WS_CWD:-$PWD}
-  for f in $(state_all); do
+  for f in ${(f)"$(state_all)"}; do
     local p=$(jq -r .path "$f")
     [[ $dir == $p || $dir == $p/* ]] && { print -- $f; return 0 }
   done
@@ -90,6 +126,37 @@ find_ws() { # [name]
 }
 
 # ---------- repos ----------
+
+# A repo's key names its records, ready checkout, session and workspace
+# folders. It comes from the full path, so two repos with the same folder
+# name (say ~/src/vercel and ~/Vercel/vercel) never share anything:
+# ~/Vercel/vercel -> Vercel-vercel.
+repo_key() { # repo
+  local p=${1#$HOME/}; p=${p#/}
+  print -r -- ${p//\//-}
+}
+
+# What a repo is called in Rex and the picker: its folder name, or its key
+# when another repo in the picker has the same folder name.
+repo_label() { # repo
+  local r n=0
+  for r in ${(f)"$(list_repos)"}; do [[ ${r:t} == ${1:t} ]] && (( ++n )); done
+  if (( n > 1 )); then repo_key "$1"; else print -r -- ${1:t}; fi
+}
+
+# The picker's repo with this path, key, or folder name (if only one has it).
+find_repo() { # path|key|name
+  local want=$1 r
+  local -a named=()
+  [[ $want == */* || $want == \~* ]] && want=$(expand_path "$want")
+  for r in ${(f)"$(list_repos)"}; do
+    [[ $r == $want || $(repo_key "$r") == $want ]] && { print -r -- "$r"; return 0 }
+    [[ ${r:t} == $want ]] && named+=$r
+  done
+  (( ${#named} == 1 )) && { print -r -- "$named[1]"; return 0 }
+  (( ${#named} > 1 )) && die "more than one repo is named '$1'; use its key: ${(j:, :)${(f)"$(for r in $named; do repo_key "$r"; done)"}}"
+  die "no repo '$1' in the picker (see 'tinyarms repo ls'); add it with: tinyarms repo add PATH"
+}
 
 list_repos() { # registered repos that still exist
   [[ -f $REPOS_FILE ]] || return 0
@@ -124,17 +191,15 @@ cmd_repo() {
       (( $# )) || die "usage: tinyarms repo add PATH..."
       local p; for p in "$@"; do add_repo "$p" >/dev/null; done ;;
     rm|remove)
-      (( $# == 1 )) || die "usage: tinyarms repo rm NAME|PATH"
-      local target=$1 r keep=() found=0
-      [[ $target == */* || $target == \~* ]] && target=$(expand_path "$target")
-      for r in ${(f)"$(list_repos)"}; do
-        if [[ $r == $target || ${r:t} == $target ]]; then found=1; remove_spare "$r"; else keep+=$r; fi
-      done
-      (( found )) || die "'$1' isn't in the picker (see 'tinyarms repo ls')"
+      (( $# == 1 )) || die "usage: tinyarms repo rm KEY|NAME|PATH"
+      local target r keep=()
+      target=$(find_repo "$1") || return 1
+      remove_spare "$target"
+      for r in ${(f)"$(list_repos)"}; do [[ $r == $target ]] || keep+=$r; done
       print -l -- $keep > "$REPOS_FILE.tmp.$$" && mv "$REPOS_FILE.tmp.$$" "$REPOS_FILE"
       info "Removed $1 from the picker." ;;
     ls|list)
-      local r; for r in ${(f)"$(list_repos)"}; do printf '%-32s %s\n' "${r:t}" "${r/#$HOME/~}"; done ;;
+      local r; for r in ${(f)"$(list_repos)"}; do printf '%-32s %s\n' "$(repo_key "$r")" "${r/#$HOME/~}"; done ;;
     *) die "unknown repo command '$sub' (add, rm, ls)" ;;
   esac
 }
@@ -180,11 +245,11 @@ fetch_base() { # repo base
 
 SPARES=$WS_HOME/.spares
 
-spare_path() { print -- "$SPARES/${1:t}" }
+spare_path() { print -- "$SPARES/$(repo_key "$1")" }
 
 spare_ready() { # repo
   local sp=$(spare_path "$1")
-  [[ -f $sp/.git && ! -e $sp.building ]] && git -C "$sp" rev-parse --quiet --verify HEAD >/dev/null 2>&1
+  [[ -f $sp/.git ]] && git -C "$sp" rev-parse --quiet --verify HEAD >/dev/null 2>&1
 }
 
 # Build the spare if it's missing. Safe to call from several places at once.
@@ -193,14 +258,21 @@ cmd_spare() { # repo
   [[ -d $repo ]] || return 0
   spare_ready "$repo" && return 0
   mkdir -p "$SPARES"
-  mkdir "$sp.building" 2>/dev/null || return 0   # someone else is building it
+  local fd
+  : >> "$sp.lock"
+  zsystem flock -t 0 -f fd "$sp.lock" 2>/dev/null || return 0   # someone else is building it
   {
+    # Build in a temporary folder and move it into place when complete, so a
+    # build that's interrupted is never mistaken for a ready checkout.
+    local tmp=$sp.partial base
     git -C "$repo" worktree prune
-    [[ -e $sp ]] && git -C "$repo" worktree remove --force "$sp" >/dev/null 2>&1
-    local base; base=$(default_branch "$repo") &&
-      git -C "$repo" -c checkout.workers=0 worktree add --quiet --detach "$sp" "origin/$base"
+    if [[ -e $tmp ]]; then git -C "$repo" worktree remove --force "$tmp" >/dev/null 2>&1 || rm -rf -- "$tmp"; fi
+    if [[ -e $sp ]]; then git -C "$repo" worktree remove --force "$sp" >/dev/null 2>&1 || true; fi
+    base=$(default_branch "$repo")
+    git -C "$repo" -c checkout.workers=0 worktree add --quiet --detach "$tmp" "origin/$base"
+    git -C "$repo" worktree move "$tmp" "$sp"
   } always {
-    rmdir "$sp.building" 2>/dev/null
+    zsystem flock -u $fd
   }
 }
 
@@ -215,9 +287,14 @@ start_spare() { # repo: build the spare in the background, surviving the popup c
 }
 
 remove_spare() { # repo
-  local sp=$(spare_path "$1")
-  [[ -e $sp ]] && git -C "$1" worktree remove --force "$sp" >/dev/null 2>&1
-  git -C "$1" worktree prune 2>/dev/null
+  local sp=$(spare_path "$1") fd
+  mkdir -p "$SPARES"; : >> "$sp.lock"
+  zsystem flock -t 120 -f fd "$sp.lock" || return 0   # wait for a build to finish, then remove it
+  {
+    [[ -e $sp ]] && git -C "$1" worktree remove --force "$sp" >/dev/null 2>&1
+    git -C "$1" worktree prune 2>/dev/null
+  } always { zsystem flock -u $fd }
+  rm -f -- "$sp.lock"
   return 0
 }
 
@@ -258,7 +335,7 @@ pick_repo() { # prints a repo path
   fi
   local msg="" out query chosen r
   while true; do
-    out=$(for r in $repos; do printf '%-24s %s\t%s\n' "${r:t}" "${r/#$HOME/~}" "$r"; done |
+    out=$(for r in $repos; do printf '%-24s %s\t%s\n' "$(repo_label "$r")" "${r/#$HOME/~}" "$r"; done |
       fzf_pick "${msg:+$msg
 }New workspace: pick a repo, type a folder to add one, or paste a PR URL") || die "cancelled"
     # $(...) drops the empty second line when nothing matched.
@@ -298,10 +375,10 @@ slugify() {
 # ---------- rex ----------
 
 # Each repo has one Rex session, labeled with the repo's name. Each workspace
-# is a tab (window) in it. $STATE_DIR/sessions/<repo> holds the session id.
+# is a tab (window) in it. $STATE_DIR/sessions/<repo key> holds the session id.
 
 repo_session() { # repo -> live session id, or nothing
-  local f=$STATE_DIR/sessions/${1:t} sid
+  local f=$STATE_DIR/sessions/$(repo_key "$1") sid
   [[ -f $f ]] || return 0
   sid=$(<$f)
   session_exists "$sid" && print -- "$sid"
@@ -310,7 +387,7 @@ repo_session() { # repo -> live session id, or nothing
 
 set_repo_session() { # repo session_id
   mkdir -p "$STATE_DIR/sessions"
-  print -- "$2" > "$STATE_DIR/sessions/${1:t}"
+  print -- "$2" > "$STATE_DIR/sessions/$(repo_key "$1")"
 }
 
 # Open a workspace tab in its repo's session; prints "session_id window_id".
@@ -326,7 +403,7 @@ open_workspace() { # repo name path command...
     json=$(rex window new -s "$sid" "$TAB_MARK $name" -c "$dir" --json -- "$@") || return 1
     wid=$(jq -r .window_id <<<"$json")
   else
-    json=$(rex new "${repo:t}" --window "$TAB_MARK $name" -c "$dir" --json -- "$@") || return 1
+    json=$(rex new "$(repo_label "$repo")" --window "$TAB_MARK $name" -c "$dir" --json -- "$@") || return 1
     sid=$(jq -r .session_id <<<"$json")
     wid=$(jq -r '.initial_windows[0].window_id' <<<"$json")
     set_repo_session "$repo" "$sid"
@@ -356,9 +433,7 @@ close_workspace() { # session_id window_id
 # Remote Control. Otherwise try directly, which needs Remote Control.
 select_session() { # session_id window_id name
   if [[ -n ${WS_RESULT:-} ]]; then
-    # popup_block lets tinyarms.lua recognize Enter pressed in this popup.
-    jq -n --arg sid "$1" --arg wid "$2" --arg pb "${REX_BLOCK:-}" --arg name "$3" \
-      '{session_id:$sid, window_id:$wid, popup_block:$pb, name:$name}' > "$WS_RESULT.tmp" && mv "$WS_RESULT.tmp" "$WS_RESULT"
+    jq -n --arg sid "$1" --arg wid "$2" '{session_id:$sid, window_id:$wid}' > "$WS_RESULT.tmp" && mv "$WS_RESULT.tmp" "$WS_RESULT"
     JUMP_NAME=$3
     return 0
   fi
@@ -378,7 +453,7 @@ current_branch() { # dir
 # Remember the folder's current branch before it goes away.
 record_branch() { # statefile
   local b=$(current_branch "$(jq -r .path "$1")")
-  [[ -n $b ]] && state_write "$1" "$(jq --arg b "$b" '.branch=$b' "$1")"
+  [[ -n $b ]] && state_update "$1" '.branch=$b' --arg b "$b"
   return 0
 }
 
@@ -395,16 +470,16 @@ AGENTS_FILE=${TINYARMS_AGENTS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/tinyarms/a
 default_agents() {
   cat <<'CONF'
 # Agents offered by New Workspace, in this order.
-#   name | start command | resume command, {id} is the session | continue the folder's latest session
-Claude Code  | claude | claude --resume {id}    | claude --continue
-Codex        | codex  | codex resume {id}       | codex resume --last
-pi           | pi     | pi --session {id}       | pi --continue
-fx           | fx     | fx session resume {id}  | fx session resume last
-System shell |        |                         |
+#   name | start command | resume command, {id} is the session | continue the folder's latest session | other flags that take a session id
+Claude Code  | claude | claude --resume {id}    | claude --continue      | -r
+Codex        | codex  | codex resume {id}       | codex resume --last    |
+pi           | pi     | pi --session {id}       | pi --continue          |
+fx           | fx     | fx session resume {id}  | fx session resume last |
+System shell |        |                         |                        |
 CONF
 }
 
-# The configured agents, as "name<TAB>start<TAB>resume<TAB>continue" lines.
+# The configured agents, as "name<TAB>start<TAB>resume<TAB>continue<TAB>flags" lines.
 agents() {
   setopt local_options extended_glob
   if [[ ! -f $AGENTS_FILE ]]; then mkdir -p "${AGENTS_FILE:h}" && default_agents > "$AGENTS_FILE"; fi
@@ -413,12 +488,12 @@ agents() {
   while IFS= read -r line; do
     [[ $line == [[:space:]]#(\#*|) ]] && continue
     fields=( "${(@s:|:)line}" )
-    for (( f = 1; f <= 4; f++ )); do fields[f]=${${fields[f]:-}##[[:space:]]#}; fields[f]=${fields[f]%%[[:space:]]#}; done
-    print -r -- "${fields[1]}"$'\t'"${fields[2]}"$'\t'"${fields[3]}"$'\t'"${fields[4]}"
+    for (( f = 1; f <= 5; f++ )); do fields[f]=${${fields[f]:-}##[[:space:]]#}; fields[f]=${fields[f]%%[[:space:]]#}; done
+    print -r -- "${(pj:\t:)fields[1,5]}"
   done < "$AGENTS_FILE"
 }
 
-agent_field() { # name n (2 start, 3 resume, 4 continue)
+agent_field() { # name n (2 start, 3 resume, 4 continue, 5 other id flags)
   agents | awk -F'\t' -v n="$1" -v f="$2" '$1 == n { print $f; exit }'
 }
 
@@ -442,7 +517,7 @@ pick_agent() { # [name]
 # known, else the folder's latest session, else a fresh start.
 agent_resume_command() { # name [id]
   local resume=$(agent_field "$1" 3) cont=$(agent_field "$1" 4)
-  if [[ -n ${2:-} && -n $resume ]]; then print -r -- "${resume//\{id\}/$2}"
+  if [[ -n ${2:-} && -n $resume ]]; then print -r -- "${resume//\{id\}/${(q)2}}"   # quoted: it's typed into a shell
   elif [[ -n $cont ]]; then print -r -- "$cont"
   else agent_field "$1" 2; fi
 }
@@ -453,28 +528,19 @@ agent_resume_command() { # name [id]
 # "closed" so Restore can reopen it as it was. Runs on Rex's close events and
 # on every watcher round.
 
-window_alive() { # session window
-  windows_of "$1" | grep -qxF -- "$2"
-}
 
 # Run fn under a named lock. A call while it's held asks the holder to run fn
-# once more instead of waiting, so bursts of events coalesce.
+# once more instead of waiting, so bursts of events coalesce. The lock is a
+# kernel lock (zsystem flock): it's released when its holder exits, however
+# it exits, so it never goes stale.
 with_lock() { # name fn
-  local lock=$STATE_DIR/$1.lock again=$STATE_DIR/$1.again
+  local file=$STATE_DIR/$1.lock again=$STATE_DIR/$1.again fd
+  : >> "$file"   # zsystem flock locks a file; it doesn't make one
   while true; do
-    if ! mkdir "$lock" 2>/dev/null; then
-      # A lock whose holder is gone (killed, crashed) is stale at once. Without
-      # a pid yet, give the holder a moment, and fall back to the lock's age.
-      local holder=""; [[ -f $lock/pid ]] && holder=$(cat -- "$lock/pid" 2>/dev/null)
-      if [[ -n $holder ]] && ! kill -0 "$holder" 2>/dev/null ||
-         [[ -n $(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null) ]]; then
-        rm -rf -- "$lock"; continue
-      fi
-      touch "$again"                                 # ask the running one to go again
-      [[ -d $lock ]] && return 0                     # it's still running, so it will
-      continue                                       # it just finished: take over
+    if ! zsystem flock -t 0 -f fd "$file" 2>/dev/null; then
+      touch "$again"                                         # ask the holder to go again
+      zsystem flock -t 0 -f fd "$file" 2>/dev/null || return 0   # it's still running, so it will
     fi
-    print -- $$ > "$lock/pid"
     {
       while true; do
         rm -f "$again"
@@ -482,10 +548,10 @@ with_lock() { # name fn
         [[ -e $again ]] || break
       done
     } always {
-      rm -rf -- "$lock"
+      zsystem flock -u $fd
     }
-    # A request can land between the last check and releasing the lock.
-    [[ -e $again ]] || break
+    # A request can land between the last check and the release.
+    [[ -e $again ]] || return 0
   done
 }
 
@@ -496,7 +562,8 @@ cmd_reconcile() { with_lock reconcile reconcile_once }
 tab_state() { # session window
   local sessions windows
   sessions=$(rex ls --json 2>/dev/null) || { print unknown; return }
-  jq -e '.sessions | type == "array"' <<<"$sessions" >/dev/null 2>&1 || { print unknown; return }
+  # No sessions at all means a server that just started, not that every tab closed.
+  jq -e '.sessions | type == "array" and length > 0' <<<"$sessions" >/dev/null 2>&1 || { print unknown; return }
   if ! jq -e --arg id "$1" '.sessions[] | select(.session_id == $id)' <<<"$sessions" >/dev/null; then
     print gone; return
   fi
@@ -536,9 +603,19 @@ dir_saved() { # dir statefile
 log_decision() { print -r -- "$(date -u +%FT%TZ) $*" >> "$STATE_DIR/reconcile.log" }
 
 reconcile_once() {
+  # Right after the Rex server changes, its sessions may still be coming back;
+  # wait a round instead of reading missing tabs as closed.
+  local inst; inst=$(server_instance); [[ -n $inst ]] || return 0
+  local seen=$STATE_DIR/server.instance
+  if [[ ! -f $seen ]]; then
+    print -r -- "$inst" > "$seen"
+  elif [[ $(<$seen) != $inst ]]; then
+    print -r -- "$inst" > "$seen"
+    return 0
+  fi
   local f
   local -a candidates=()
-  for f in $(state_all); do
+  for f in ${(f)"$(state_all)"}; do
     [[ $(jq -r .status "$f") == active ]] || continue
     local wid=$(jq -r '.window_id // empty' "$f")
     [[ -n $wid ]] || continue
@@ -557,13 +634,13 @@ reconcile_once() {
     local now=$(date -u +%FT%TZ) use=idle saved=clean
     if [[ -d $dir ]]; then use=$(dir_use "$dir"); saved=$(dir_saved "$dir" "$f"); fi
     if [[ -d $dir && ( $use != idle || $saved != clean ) ]]; then
-      state_write "$f" "$(jq --arg now "$now" '.status="closed" | .archived_at=$now | .session_id=null | .window_id=null' "$f")"
+      state_update "$f" '.status="closed" | .archived_at=$now | .session_id=null | .window_id=null' --arg now "$now"
       log_decision "$name: tab closed; folder kept (in use: $use, saved: $saved)"
       print -- "closed $name (folder kept)"
     else
       [[ -d $dir ]] && git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1
       git -C "$repo" worktree prune 2>/dev/null
-      state_write "$f" "$(jq --arg now "$now" '.status="archived" | .archived_at=$now | .session_id=null | .window_id=null' "$f")"
+      state_update "$f" '.status="archived" | .archived_at=$now | .session_id=null | .window_id=null' --arg now "$now"
       log_decision "$name: tab closed, folder idle and clean; archived"
       print -- "archived $name"
     fi
@@ -581,7 +658,7 @@ reconcile_once() {
 # Exit 3 if closing this tab would lose unsaved workspace work, else 0.
 cmd_check_close() { # window_id
   local f
-  for f in $(state_all); do
+  for f in ${(f)"$(state_all)"}; do
     [[ $(jq -r .window_id "$f") == "$1" && $(jq -r .status "$f") == active ]] || continue
     local dir=$(jq -r .path "$f")
     # Refuse on any doubt: unsaved work, or git couldn't tell.
@@ -599,9 +676,8 @@ cmd_close_guard() {
 
 # Follow Rex's events and reconcile whenever a tab or session closes. One instance.
 cmd_events() {
-  local pidfile=$STATE_DIR/events.pid
-  if [[ -f $pidfile ]] && kill -0 "$(<$pidfile)" 2>/dev/null; then return 0; fi
-  print -- $$ > "$pidfile"
+  only_one events || return 0
+  print -- $$ > "$STATE_DIR/events.pid"   # for install.sh and uninstall.sh to stop it
   local script=$STATE_DIR/events.lua
   cat > "$script" <<LUA
 local function reconcile()
@@ -612,24 +688,17 @@ local function snapshot()
 end
 rex.on("window_closed", reconcile)
 rex.on("session_destroyed", reconcile)
--- Save the layout whenever it changes. Not on session_destroyed: a server
--- shutting down could otherwise save an empty snapshot over a good one.
+-- Save when the layout changes; an agent started in a pane is picked up by
+-- the watcher's once-a-minute save. Not on session_destroyed: a server shutting
+-- down could otherwise save an empty list over a good one.
 for _, ev in ipairs({ "session_view_changed", "session_label_changed", "window_label_changed",
-                      "session_created", "terminal.process_changed" }) do
+                      "session_created" }) do
   rex.on(ev, snapshot)
 end
 LUA
   print -- "$(date -u +%FT%TZ) starting (pid $$)" >> "$STATE_DIR/events.log"
   # Become rex do, so the pid in events.pid is the process to stop.
-  exec ${TINYARMS_REX:-rex} do "$script" --all >> "$STATE_DIR/events.log" 2>&1
-}
-
-# Wait for a popup to hand over its new tab, print it, and remove the file.
-cmd_await() { # file
-  local f=$1
-  find "${f:h}" -name '*.json' -mtime +1 -delete 2>/dev/null  # handoffs nobody waited for
-  while [[ ! -f $f ]]; do sleep 0.2; done
-  cat -- "$f"; rm -f -- "$f"
+  exec ${TINYARMS_REX:-rex} --autostart=false do "$script" --all >> "$STATE_DIR/events.log" 2>&1
 }
 
 session_exists() { # session_id
@@ -674,7 +743,7 @@ cmd_new_pr() { # url [agent]
 open_branch_workspace() { # repo branch base [agent] [pr]
   local repo=$1 branch=$2 base=$3 agent_choice=${4:-} pr=${5:-}
   local f
-  for f in $(state_all); do
+  for f in ${(f)"$(state_all)"}; do
     [[ $(jq -r .repo "$f") == $repo && $(jq -r .branch "$f") == $branch ]] || continue
     local ws=$(jq -r .name "$f")
     if [[ $(jq -r .status "$f") == active ]]; then
@@ -689,7 +758,7 @@ open_branch_workspace() { # repo branch base [agent] [pr]
   [[ -z $holder ]] || die "branch $branch is checked out at ${holder/#$HOME/~}"
 
   local name=$(slugify "${branch//\//-}")
-  local dir=$WS_HOME/${repo:t}/$name sf=$(state_file "$repo" "$name")
+  local dir=$WS_HOME/$(repo_key "$repo")/$name sf=$(state_file "$repo" "$name")
   [[ -e $dir ]] && die "$dir already exists"
   [[ -e $sf ]] && die "a workspace named '$name' already exists for ${repo:t} (archived? try 'tinyarms restore $name')"
 
@@ -707,21 +776,35 @@ open_branch_workspace() { # repo branch base [agent] [pr]
     how="from origin/$base"
   fi
   mkdir -p "${dir:h}"
-  if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
-    place_worktree "$repo" "$dir" "$branch" "$branch" "$branch"
-  elif [[ $how == on* ]]; then
-    place_worktree "$repo" "$dir" "$branch" "-c $branch --track origin/$branch" "--track -b $branch DIR origin/$branch"
-  else
-    checkout_workspace "$repo" "$base" "$branch" "$dir"
-  fi || return 1
-  start_spare "$repo"
-
-  local opened sid wid
-  opened=$(open_workspace "$repo" "$name" "$dir" ${(z)"$(agent_field "$agent" 2)"}) || die "couldn't open a Rex tab"
-  sid=${opened% *} wid=${opened#* }
-  state_write "$sf" "$(jq -n --arg name "$name" --arg repo "$repo" --arg path "$dir" --arg base "$base" --arg branch "$branch" \
-    --arg sid "$sid" --arg wid "$wid" --arg agent "$agent" --arg pr "$pr" --arg now "$(date -u +%FT%TZ)" \
-    '{name:$name, repo:$repo, path:$path, branch:$branch, base:$base, pr:(if $pr == "" then null else ($pr | tonumber) end), agent:$agent, session_id:$sid, window_id:$wid, status:"active", created_at:$now, archived_at:null}')"
+  local made_branch=1 opened="" ok=0 sid wid
+  git -C "$repo" show-ref --verify --quiet "refs/heads/$branch" && made_branch=0
+  # If any step below fails or is interrupted, undo what's done so far, so a
+  # retry starts clean instead of tripping over a half-made workspace.
+  trap 'return 130' INT TERM HUP
+  {
+    if (( ! made_branch )); then
+      place_worktree "$repo" "$dir" "$branch" "$branch" "$branch"
+    elif [[ $how == on* ]]; then
+      place_worktree "$repo" "$dir" "$branch" "-c $branch --track origin/$branch" "--track -b $branch DIR origin/$branch"
+    else
+      checkout_workspace "$repo" "$base" "$branch" "$dir"
+    fi
+    start_spare "$repo"
+    opened=$(open_workspace "$repo" "$name" "$dir" ${(z)"$(agent_field "$agent" 2)"}) || die "couldn't open a Rex tab"
+    sid=${opened% *} wid=${opened#* }
+    state_write "$sf" "$(jq -n --arg name "$name" --arg repo "$repo" --arg path "$dir" --arg base "$base" --arg branch "$branch" \
+      --arg sid "$sid" --arg wid "$wid" --arg agent "$agent" --arg pr "$pr" --arg now "$(date -u +%FT%TZ)" \
+      '{name:$name, repo:$repo, path:$path, branch:$branch, base:$base, pr:(if $pr == "" then null else ($pr | tonumber) end), agent:$agent, session_id:$sid, window_id:$wid, status:"active", created_at:$now, archived_at:null}')"
+    ok=1
+  } always {
+    if (( ! ok )); then
+      [[ -z $opened ]] || close_workspace "${opened% *}" "${opened#* }"
+      git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1 || true
+      if (( made_branch )); then git -C "$repo" branch -D "$branch" >/dev/null 2>&1 || true; fi
+      git -C "$repo" worktree prune 2>/dev/null || true
+      print -u2 -- "tinyarms: undid the unfinished workspace '$name'"
+    fi
+  }
   info "Created $name $how${pr:+ (PR #$pr)}"
   select_session "$sid" "$wid" "$name"
 }
@@ -758,9 +841,7 @@ cmd_new() {
   elif is_path "$repo" || [[ -d $repo ]]; then
     repo=$(add_repo "$repo") || return 1
   else
-    local r found=""; for r in ${(f)"$(list_repos)"}; do [[ ${r:t} == $repo ]] && { found=$r; break }; done
-    [[ -n $found ]] || die "no repo named '$1' in the picker; add it with: tinyarms repo add PATH"
-    repo=$found
+    repo=$(find_repo "$repo") || return 1
   fi
   if [[ -z $name ]]; then
     print -n -- "Workspace name, branch or PR URL for ${repo:t}: "
@@ -812,6 +893,15 @@ cmd_archive() {
   [[ $(jq -r .status "$sf") != archived ]] || die "'$ws_name' is already archived"
 
   if [[ -d $dir ]]; then
+    # Removing the folder takes its HEAD with it: commits that aren't on a
+    # branch would be lost, so the workspace has to be on one, at rest.
+    local op marker   # not "path": zsh ties that to PATH
+    for op in rebase-merge:rebase rebase-apply:rebase MERGE_HEAD:merge CHERRY_PICK_HEAD:cherry-pick REVERT_HEAD:revert; do
+      marker=$(git -C "$dir" rev-parse --path-format=absolute --git-path "${op%%:*}")
+      [[ ! -e $marker ]] || die "a ${op#*:} is in progress in '$ws_name'; finish or abort it first"
+    done
+    git -C "$dir" symbolic-ref -q HEAD >/dev/null ||
+      die "'$ws_name' isn't on a branch (detached HEAD), so its commits would be lost; switch to a branch first, e.g. git switch -c NAME"
     local unsaved=$(unsaved_summary "$dir" "$sf")
     if [[ -n $unsaved ]]; then
       print -- "Archiving '$ws_name' would leave work unsaved:\n"
@@ -831,14 +921,40 @@ cmd_archive() {
   fi
   git -C "$repo" worktree prune
   local wid=$(jq -r '.window_id // empty' "$sf")
-  state_write "$sf" "$(jq --arg now "$(date -u +%FT%TZ)" '.status="archived" | .archived_at=$now | .session_id=null | .window_id=null' "$sf")"
+  state_update "$sf" '.status="archived" | .archived_at=$now | .session_id=null | .window_id=null' --arg now "$(date -u +%FT%TZ)"
   info "Archived '$ws_name'. Branch '$(jq -r .branch "$sf")' is kept. Restore with: tinyarms restore $ws_name"
   close_workspace "$sid" "$wid"
 }
 
+# An archived workspace whose branch no longer exists can't be restored and
+# only blocks its name, so its record goes. Logged like every decision.
+prune_dead_records() {
+  local f repo branch
+  for f in ${(f)"$(state_all)"}; do
+    [[ $(jq -r .status "$f") == archived ]] || continue
+    repo=$(jq -r '.repo // empty' "$f") branch=$(jq -r '.branch // empty' "$f")
+    [[ -n $branch && -d $repo ]] || continue
+    git -C "$repo" show-ref --verify --quiet "refs/heads/$branch" && continue
+    state_remove "$f"
+    log_decision "${f:t:r}: forgot it; branch $branch no longer exists"
+  done
+  return 0
+}
+
+cmd_forget() { # name
+  [[ -n ${1:-} ]] || die "usage: tinyarms forget NAME"
+  local sf; sf=$(find_ws "$1") || return 1
+  case $(jq -r .status "$sf") in
+    active) die "'$1' is open; archive it first" ;;
+    closed) [[ ! -d $(jq -r .path "$sf") ]] || die "'$1' still has its folder, with unsaved work; restore or archive it first" ;;
+  esac
+  state_remove "$sf"
+  info "Forgot '$1'. Its branch, if it still exists, is untouched."
+}
+
 pick_archived() {
   local -a files=() f
-  for f in $(state_all); do [[ $(jq -r .status "$f") == (archived|closed) ]] && files+=$f; done
+  for f in ${(f)"$(state_all)"}; do [[ $(jq -r .status "$f") == (archived|closed) ]] && files+=$f; done
   (( ${#files} )) || die "no archived or closed workspaces"
   files=( ${(f)"$(for f in $files; do print -- "$(jq -r .archived_at "$f") $f"; done | sort -r | cut -d' ' -f2-)"} )
   local out chosen
@@ -872,7 +988,7 @@ cmd_restore() {
   local agent_cmd=$(agent_resume_command "$(jq -r '.agent // "Claude Code"' "$sf")")
   opened=$(open_workspace "$repo" "$(jq -r '.display // .name' "$sf")" "$dir" ${(z)agent_cmd}) || die "couldn't open a Rex tab"
   sid=${opened% *} wid=${opened#* }
-  state_write "$sf" "$(jq --arg sid "$sid" --arg wid "$wid" '.status="active" | .archived_at=null | .session_id=$sid | .window_id=$wid' "$sf")"
+  state_update "$sf" '.status="active" | .archived_at=null | .session_id=$sid | .window_id=$wid' --arg sid "$sid" --arg wid "$wid"
   info "Restored '$ws_name' at ${dir/#$HOME/~}"
   select_session "$sid" "$wid" "$ws_name"
 }
@@ -880,7 +996,7 @@ cmd_restore() {
 cmd_list() {
   local f
   printf '%-28s %-22s %-9s %s\n' NAME REPO STATUS PATH
-  for f in $(state_all); do
+  for f in ${(f)"$(state_all)"}; do
     printf '%-28s %-22s %-9s %s\n' "$(jq -r 'if .display and .display != .name then "\(.name) (\(.display))" else .name end' "$f")" "$(jq -r '.repo | split("/") | last' "$f")" "$(jq -r .status "$f")" "$(jq -r '.path' "$f" | sed "s|^$HOME|~|")"
   done
 }
@@ -897,14 +1013,16 @@ pr_badge() { # dir branch -> "PR#123 open" or ""
 # "name · PR#123 open".
 cmd_refresh() {
   migrate
-  local f sessions
+  local f r sessions
   sessions=$(rex ls --json 2>/dev/null) || return 0
-  for f in "$STATE_DIR"/sessions/*(N); do
-    local sid=$(<$f)
+  for r in ${(f)"$(list_repos)"}; do
+    f=$STATE_DIR/sessions/$(repo_key "$r")
+    [[ -f $f ]] || continue
+    local sid=$(<$f) label=$(repo_label "$r")
     local current=$(jq -r --arg id "$sid" '.sessions[]? | select(.session_id == $id) | .label' <<<"$sessions")
-    [[ -n $current && $current != ${f:t} ]] && rex session rename "$sid" "${f:t}" >/dev/null 2>&1
+    [[ -n $current && $current != $label ]] && rex session rename "$sid" "$label" >/dev/null 2>&1
   done
-  for f in $(state_all); do
+  for f in ${(f)"$(state_all)"}; do
     [[ $(jq -r .status "$f") == active ]] || continue
     local sid=$(jq -r .session_id "$f") wid=$(jq -r '.window_id // empty' "$f") name=$(jq -r .name "$f")
     [[ -n $wid ]] || continue
@@ -918,18 +1036,60 @@ cmd_refresh() {
     local display=$(jq -r '.display // .name' "$f") typed=${${current#$TAB_MARK }%% · *}
     if [[ -n $typed && $typed != $display ]]; then
       display=$typed
-      state_write "$f" "$(jq --arg d "$display" '.display = $d' "$f")"
+      state_update "$f" '.display = $d' --arg d "$display"
     fi
     local want="$TAB_MARK $display"; [[ -n $badge ]] && want+=" · $badge"
     [[ $current == $want ]] || rex window rename -s "$sid" "$wid" "$want" >/dev/null 2>&1 || true
   done
 }
 
+# Records, sessions and ready checkouts used to be named after the repo's
+# folder alone. Rename them to the repo's key, once. Workspace folders stay
+# where they are: each record holds its folder's path.
+migrate_keys() {
+  local done_file=$STATE_DIR/keys.migrated fd
+  [[ -e $done_file ]] && return 0
+  : >> "$STATE_DIR/migrate.lock"
+  zsystem flock -t 60 -f fd "$STATE_DIR/migrate.lock" || return 0
+  { [[ -e $done_file ]] || migrate_keys_once } always { zsystem flock -u $fd }
+}
+migrate_keys_once() {
+  local done_file=$STATE_DIR/keys.migrated f repo want r old sid
+  for f in ${(f)"$(state_all)"}; do
+    repo=$(jq -r .repo "$f") want=$(state_file "$repo" "$(jq -r .name "$f")")
+    [[ $f == $want || -e $want ]] || mv -- "$f" "$want"
+  done
+  for r in ${(f)"$(list_repos)"}; do
+    [[ $(repo_key "$r") == ${r:t} ]] && continue
+    # The old session file is this repo's, unless two repos shared the name;
+    # then the repo's session is the one its open workspaces are in.
+    if [[ ! -f $STATE_DIR/sessions/$(repo_key "$r") ]]; then
+      if [[ $(repo_label "$r") == ${r:t} ]]; then
+        [[ -f $STATE_DIR/sessions/${r:t} ]] && set_repo_session "$r" "$(<$STATE_DIR/sessions/${r:t})"
+      else
+        for f in ${(f)"$(state_all)"}; do
+          [[ $(jq -r .repo "$f") == $r && $(jq -r .status "$f") == active ]] || continue
+          sid=$(jq -r .session_id "$f"); set_repo_session "$r" "$sid"; break
+        done
+      fi
+    fi
+    # The old ready checkout is rebuilt under the new name on the next New.
+    old=$SPARES/${r:t}
+    if [[ -e $old ]] && git -C "$r" worktree list --porcelain | grep -qxF -- "worktree $old"; then
+      git -C "$r" worktree remove --force "$old" >/dev/null 2>&1 || true
+    fi
+  done
+  local -a keys=( ${(f)"$(for r in ${(f)"$(list_repos)"}; do repo_key "$r"; done)"} )
+  for f in "$STATE_DIR"/sessions/*(N.); do (( ${keys[(Ie)${f:t}]} )) || rm -f -- "$f"; done
+  touch "$done_file"
+}
+
 # Workspaces made before repo grouping had a session each. Adopt that session
 # as the repo's session if the repo has none yet; either way, record its tab.
 migrate() {
+  migrate_keys
   local f
-  for f in $(state_all); do
+  for f in ${(f)"$(state_all)"}; do
     [[ $(jq -r .status "$f") == active && $(jq -r '.window_id // empty' "$f") == "" ]] || continue
     local sid=$(jq -r .session_id "$f") repo=$(jq -r .repo "$f") name=$(jq -r .name "$f")
     session_exists "$sid" || continue
@@ -937,10 +1097,10 @@ migrate() {
     [[ -n $wid ]] || continue
     if [[ -z $(repo_session "$repo") ]]; then
       set_repo_session "$repo" "$sid"
-      rex session rename "$sid" "${repo:t}" >/dev/null 2>&1
+      rex session rename "$sid" "$(repo_label "$repo")" >/dev/null 2>&1
     fi
     rex window rename -s "$sid" "$wid" "$TAB_MARK $name" >/dev/null 2>&1
-    state_write "$f" "$(jq --arg wid "$wid" '.window_id=$wid' "$f")"
+    state_update "$f" '.window_id=$wid' --arg wid "$wid"
   done
 }
 
@@ -955,13 +1115,14 @@ cmd_start() {
 }
 
 cmd_watch() {
+  only_one watch || return 0
   local pidfile=$STATE_DIR/watch.pid
-  if [[ -f $pidfile ]] && kill -0 "$(<$pidfile)" 2>/dev/null; then return 0; fi
   print -- $$ > "$pidfile"
   trap '[[ "$(<$pidfile 2>/dev/null)" == $$ ]] && rm -f "$pidfile"' EXIT
   while true; do
     detach "$SELF" events   # no-op if it's already running
     cmd_reconcile >/dev/null 2>&1 || true
+    prune_dead_records 2>/dev/null || true
     cmd_snapshot >/dev/null 2>&1 || true
     cmd_refresh 2>/dev/null || true
     local r; for r in ${(f)"$(list_repos)"}; do cmd_spare "$r" 2>/dev/null || true; done
@@ -1005,17 +1166,15 @@ cmd_ui() {
 # ---------- resuming agents after a restart ----------
 # Rex restores sessions, tabs and panes across a server restart (same IDs,
 # same folders), but each pane comes back as a fresh shell. tinyarms remembers
-# which panes were running Claude and, after a restart, offers to resume each
-# conversation in its pane.
+# which panes were running an agent and, after a restart, offers to resume
+# each one in its pane.
 
-SNAPSHOT=$STATE_DIR/snapshot.json          # panes running Claude on this server
+SNAPSHOT=$STATE_DIR/snapshot.json          # panes running an agent on this server
 REVIVE=$STATE_DIR/revive.json              # the same, from before a restart, awaiting an answer
 DECLINED=$STATE_DIR/revive.declined.json   # what was declined, for `tinyarms revive` later
 
 server_instance() { rex whoami --json 2>/dev/null | jq -r '.instance_id // empty' }
 
-# If the saved snapshot came from another server instance, the server
-# restarted: set it aside for the revive prompt so nothing saves over it.
 # If the saved list came from another server instance, the server restarted:
 # set it aside for the prompt, so the new server's saves don't replace it.
 revive_check() {
@@ -1058,15 +1217,16 @@ agent_in_pane() { # pid
 }
 
 # The session id on an agent's command line: the word after the one that
-# precedes {id} in its resume command (e.g. --resume, resume, --session).
+# precedes {id} in its resume command (e.g. --resume, resume, --session), or
+# after one of the agent's other id flags (e.g. -r).
 session_from_args() { # pid name
-  local resume=$(agent_field "$2" 3)
-  local -a tmpl=( ${(z)resume} ) args=( ${(z)"$(ps -o args= -p "$1" 2>/dev/null)"} )
+  local -a tmpl=( ${(z)"$(agent_field "$2" 3)"} ) args=( ${(z)"$(ps -o args= -p "$1" 2>/dev/null)"} )
+  local -a flags=( ${(z)"$(agent_field "$2" 5)"} )
   local k=${tmpl[(ie){id}]}
-  (( k > 1 && k <= ${#tmpl} )) || return 0
-  local flag=${tmpl[k-1]} i
+  (( k > 1 && k <= ${#tmpl} )) && flags+=( ${tmpl[k-1]} )
+  local i
   for (( i = 1; i < ${#args}; i++ )); do
-    [[ ${args[i]} == $flag && ${args[i+1]} != (-*|last) ]] && { print -- ${args[i+1]}; return 0 }
+    (( ${flags[(Ie)${args[i]}]} )) && [[ ${args[i+1]} != (-*|last) ]] && { print -- ${args[i+1]}; return 0 }
   done
   return 0
 }
@@ -1084,10 +1244,15 @@ snapshot_once() {
   for sid in $(jq -r '.sessions[]?.session_id' <<<"$sessions"); do
     label=$(jq -r --arg id "$sid" '.sessions[] | select(.session_id == $id) | .label' <<<"$sessions")
     session_saved "$label" || continue
-    # Any failure aborts the save: a partial list is worse than the last one.
+    # A session that can't be read aborts the save: a partial list is worse
+    # than the last one. A pane that can't answer keeps its last entry.
     view=$(rex api call -s "$sid" session.view '{}' 2>/dev/null) || return 0
     for bid in $(jq -r '.windows[].layers[] | select(.kind == "tiled") | .blocks[].block_id' <<<"$view"); do
-      info=$(rex block call -s "$sid" -b "$bid" process '{}' 2>/dev/null) || continue
+      if ! info=$(rex block call -s "$sid" -b "$bid" process '{}' 2>/dev/null); then
+        local prev=$(jq -c --arg b "$bid" '.panes[]? | select(.block_id == $b)' "$SNAPSHOT" 2>/dev/null)
+        [[ -n $prev ]] && panes+=$prev
+        continue
+      fi
       [[ -n $(jq -r '.foreground.pid // empty' <<<"$info") ]] || continue
       agent=$(agent_in_pane "$(jq -r .foreground.pid <<<"$info")")
       [[ -n $agent ]] || continue
@@ -1102,8 +1267,7 @@ snapshot_once() {
   print -r -- "$json" > "$SNAPSHOT.tmp" && mv "$SNAPSHOT.tmp" "$SNAPSHOT"
 }
 
-# Rebuild the sessions in a snapshot. Workspace tabs come back as workspaces.
-# Resume Claude in each pane that ran it before the restart. A pane is used
+# Resume the agent in each pane that ran it before the restart. A pane is used
 # only if Rex brought it back in the same folder and it's sitting at a shell,
 # so nothing is typed into a pane that's busy or now holds something else.
 cmd_revive() { # [file]
@@ -1117,11 +1281,10 @@ cmd_revive() { # [file]
     local sid=$(jq -r .session_id <<<"$p") bid=$(jq -r .block_id <<<"$p") where=$(jq -r .where <<<"$p")
     local conv=$(jq -r '.conversation // empty' <<<"$p") cwd=$(jq -r .cwd <<<"$p") agent=$(jq -r '.agent // "Claude Code"' <<<"$p")
     [[ $agent == claude ]] && agent="Claude Code"   # saved before agents were configurable
-    [[ $agent == fx ]] && agent=fx
-    # Without an id, an agent resumes its folder's latest session; key on that.
-    local key="$agent ${conv:-latest in ${cwd:A}}"
-    # Two panes can map to one session; open it once.
-    [[ -n ${done_convs[$key]:-} ]] && { info "Skipped $where: that session is resumed in ${done_convs[$key]}."; continue; }
+    # A known session is resumed in one pane only. Without an id, each pane
+    # continues its folder's latest session, rather than one pane going without.
+    local key="$agent $conv"
+    [[ -n $conv && -n ${done_convs[$key]:-} ]] && { info "Skipped $where: that session is resumed in ${done_convs[$key]}."; continue; }
     local info; info=$(rex block call -s "$sid" -b "$bid" process '{}' 2>/dev/null) ||
       { info "Skipped $where: the pane is gone."; continue; }
     local now=$(jq -r '.foreground.cwd // .ancestors[0].cwd // empty' <<<"$info")
@@ -1140,9 +1303,7 @@ cmd_revive() { # [file]
 
 # After a restart, wait for the app to show a session, then ask there.
 cmd_revive_prompt() {
-  local pidfile=$STATE_DIR/revive-prompt.pid
-  if [[ -f $pidfile ]] && kill -0 "$(<$pidfile)" 2>/dev/null; then return 0; fi
-  print -- $$ > "$pidfile"
+  only_one revive-prompt || return 0
   local i sid wid
   for i in {1..120}; do
     [[ -f $REVIVE ]] || return 0
@@ -1181,16 +1342,17 @@ cmd_revive_ui() {
 
 main() {
   local cmd=${1:-help}; shift || true
-  case $cmd in new|archive|restore|ui|list|ls) migrate 2>/dev/null || true ;; esac
+  case $cmd in watch|events|reconcile|snapshot|refresh|spare|start|revive-prompt) REX_FLAGS=( --autostart=false ) ;; esac
+  case $cmd in new|archive|restore|ui|list|ls|forget) migrate 2>/dev/null || true; prune_dead_records ;; esac
   case $cmd in
     new) cmd_new "$@" ;;
     archive) cmd_archive "$@" ;;
     restore) cmd_restore "$@" ;;
+    forget) cmd_forget "$@" ;;
     list|ls) cmd_list ;;
     repo|repos) cmd_repo "$@" ;;
     refresh) cmd_refresh ;;
     spare) cmd_spare "$@" ;;
-    await) cmd_await "$@" ;;
     reconcile) cmd_reconcile ;;
     check-close) cmd_check_close "$@" ;;
     events) cmd_events ;;
@@ -1200,7 +1362,7 @@ main() {
     revive) cmd_revive "$@" ;;
     revive-prompt) cmd_revive_prompt ;;
     ui) cmd_ui "$@" ;;
-    help|-h|--help) sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+    help|-h|--help) sed -n '2,18p' "$SELF" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command '$cmd' (see tinyarms help)" ;;
   esac
 }
