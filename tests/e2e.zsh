@@ -397,7 +397,7 @@ sleep 1; pkill -f "do $T/ws/.tinyarms/events.lua" 2>/dev/null   # watch starts a
 rex window close -s $ZETA $(st ${KP}zeta--z4 window_id) >/dev/null
 for i in {1..60}; do [[ $(st ${KP}zeta--z4 status) == archived ]] && break; sleep 0.5; done
 check "watcher alone archives a closed tab" test "$(st ${KP}zeta--z4 status)" = archived
-kill $WATCH 2>/dev/null; pkill -f "tinyarms watch" -P $$ 2>/dev/null
+kill $WATCH 2>/dev/null
 
 # 19. Picking the agent at New, and Restore bringing it back. A stand-in
 #     "claude" records the arguments it was started with.
