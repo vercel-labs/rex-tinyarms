@@ -776,6 +776,23 @@ kill $WATCH $OTHER 2>/dev/null; pkill -f "do $T/ws/.tinyarms/events.lua" 2>/dev/
 check "help lists forget"                   eval '$W help | grep -q "tinyarms forget NAME"'
 check "help doesn't assume Claude"          eval '! $W help | grep -q Claude'
 
+# 33. A tab with no activity for days ends in a clock; an agent working clears it.
+$W new ${KP}alpha sleepy >/dev/null 2>&1
+SL=$T/ws/${KP}alpha/sleepy
+GIT_COMMITTER_DATE=2026-01-01T00:00:00Z git -C $SL commit -q --allow-empty -m old
+jq '.created_at = "2026-01-01T00:00:00Z"' $T/ws/.tinyarms/${KP}alpha--sleepy.json > $T/sl.json && mv $T/sl.json $T/ws/.tinyarms/${KP}alpha--sleepy.json
+$W refresh
+SLS=$(st ${KP}alpha--sleepy session_id) SLW=$(st ${KP}alpha--sleepy window_id)
+check "an idle tab ends in a clock"         test "$(window_label $SLS $SLW)" = "⎇ sleepy 🕒"
+$W refresh
+check "the clock isn't taken as a rename"   eval '[[ $(st ${KP}alpha--sleepy display) != *"🕒"* ]]'
+SLB=$(rex window ls -s $SLS --json | jq -r --arg w $SLW '.windows[] | select(.window_id==$w) | .focused_block_id')
+rex send -s $SLS -b $SLB -- "printf '\\033]7501;state=working:app=test\\033\\\\'"$'\r'; sleep 1
+$W refresh
+check "an agent working clears it"          test "$(window_label $SLS $SLW)" = "⎇ sleepy"
+check "and its time is kept"                test -n "$(st ${KP}alpha--sleepy last_active)"
+$W archive sleepy --yes >/dev/null 2>&1
+
 # Clean up: archive everything, close test sessions, remove the temp folder.
 for f in $T/ws/.tinyarms/*.json(N); do
   [[ $(jq -r .status $f) == active ]] && $W archive $(jq -r .name $f) --yes >/dev/null 2>&1

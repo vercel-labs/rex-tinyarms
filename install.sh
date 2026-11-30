@@ -106,6 +106,9 @@ return {
   -- Make cmd+w and alt+cmd+w refuse to close a workspace tab with unsaved work.
 $old_guard
 
+  -- Days without activity (agent, commits, file changes) before a tab's label ends in 🕒.
+  -- stale_days = 3,
+
   -- Turn off PR labels, closed-tab handling and saving running agents.
   -- background = false,
 }

@@ -76,6 +76,7 @@ Paste a PR URL into the repo picker (or at the name prompt, for that repo), or p
 ### Tabs
 
 - **Labels:** workspace tabs read `⎇ name · PR#123 open`. The PR state is looked up for the branch the folder is on now, so it follows agents that switch branches, and refreshes about once a minute.
+- **Old tabs:** a tab with no activity for 3 days ends in 🕒, after the PR state. Activity is the agent working or waiting on you (as it reports to Rex), a commit, or a changed file. Set `stale_days` in `settings.lua` to change the 3.
 - **Renaming:** rename a workspace tab in Rex as usual. tinyarms keeps your name as the workspace's display name and adds the ⎇ and PR state around it. Restore and `tinyarms list` use it too.
 - **Tabs stay open:** if the agent exits (Ctrl-C, `/exit`, a crash), the tab drops into a shell in the workspace folder. Only you close it.
 - **Go to New Workspace** (ctrl+cmd+g) jumps to the tab last opened by New or Restore. Rex doesn't let tinyarms switch tabs on its own without Remote Control, so this takes one key press.
@@ -141,6 +142,7 @@ return {
 | `home` | `$TINYARMS_HOME` or `~/rex-workspaces` | Where workspaces live |
 | `keys` | `true` | `false` for no shortcuts, or a table such as `{ new = "ctrl+cmd+n", jump = false }` |
 | `guard_close` | `false` | Protect cmd+w and alt+cmd+w, as above |
+| `stale_days` | `3` | Days without activity before a tab's label ends in 🕒 |
 | `background` | `true` | `false` turns off PR labels, closed-tab handling and agent saving |
 
 Environment variables: `TINYARMS_HOME` (where workspaces live), `TINYARMS_AGENTS_FILE` (another agents file), and, for `install.sh`, `TINYARMS_BIN_DIR` and Rex's own `REX_CONFIG`.
