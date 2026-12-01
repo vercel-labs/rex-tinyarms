@@ -1239,7 +1239,7 @@ session_saved() { # label
 # The configured agent running in a pane, as "pid<TAB>name": the pane's process
 # or one or two levels below it (workspace tabs run the agent under a small
 # wrapper). An agent counts if its program is the command, or comes right
-# after a "--" (launchers such as `sbx exec ... -- entrypoint pi`).
+# after a "--" (sandbox launchers such as `sandbox run -- pi`).
 agent_in_pane() { # pid
   local -A programs=()
   local n st

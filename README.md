@@ -33,7 +33,7 @@ Conductor-style workspaces for [Rex](https://www.superlogical.com/rex/docs). Eac
 You need macOS, Rex, `git`, `jq`, `fzf`, `perl` and `lsof`. `gh` is needed for PR labels and for opening PRs, and the agents you want to use need to be on your PATH.
 
 ```sh
-git clone https://github.com/vercel-internal-playground/rex-tinyarms ~/src/rex-tinyarms
+git clone https://github.com/vercel-labs/rex-tinyarms ~/src/rex-tinyarms
 cd ~/src/rex-tinyarms
 ./install.sh                # add --guard-close to also protect cmd+w (see Closing tabs)
 tinyarms repo add ~/src/my-repo
@@ -166,7 +166,7 @@ This stops the background processes, removes the `init.lua` line, the links and 
 
 ## Test
 
-`zsh tests/e2e.zsh` drives every prompt in real Rex terminals, using throwaway repos with a local origin and stand-ins for `gh` and the agents. It also simulates failures, like Rex or git erroring, to check that nothing is deleted on doubt. It touches nothing outside a temp folder.
+`zsh tests/e2e.zsh` drives every prompt in real Rex terminals, using throwaway repos with a local origin and stand-ins for `gh` and the agents. It also simulates failures, like Rex or git erroring, to check that nothing is deleted on doubt. It runs in your Rex, so its sessions (named after its test repos, such as `alpha`) show up in the sidebar for the roughly 10 minutes it takes, and it closes them at the end. Its repos, workspaces and state live in a temp folder, and it doesn't touch your own workspaces.
 
 ## License
 
