@@ -47,7 +47,7 @@ To update, run `git pull && ./install.sh`. Rerunning is safe: it keeps `--guard-
 
 | What | Key | CLI |
 | --- | --- | --- |
-| New Workspace | ctrl+cmd+n | `tinyarms new [REPO] [NAME \| BRANCH \| PR-URL] [--agent NAME]` |
+| New Workspace | ctrl+cmd+n | `tinyarms new [REPO] [NAME \| BRANCH \| PR-URL] [--agent NAME] [--prompt TEXT]` |
 | Workspace from a PR | ctrl+cmd+n, paste the URL | `tinyarms new https://github.com/OWNER/REPO/pull/N` |
 | Go to New Workspace | ctrl+cmd+g | |
 | Archive Workspace | ctrl+cmd+a | `tinyarms archive [NAME] [--yes]` |
@@ -68,6 +68,16 @@ After you pick a repo, type one of these:
 - **A PR URL** for that repo, as below.
 
 Then pick the agent. The workspace is checked out to `~/rex-workspaces/<repo key>/<name>` and opens as a tab in the repo's session, which is named after the repo's folder (or its key, when two repos share a folder name). If a step fails or you press Ctrl-C, New removes what it made so far, so you can simply try again. Each repo keeps one ready checkout in `~/rex-workspaces/.spares/`, so New only rewrites the files that changed: about 4 seconds instead of 13 on a 69,000-file repo, at the cost of one extra checkout on disk per repo.
+
+### Splitting off a task
+
+When work in a workspace turns up a separate task, start a new workspace for it from inside the current one. You can run the command yourself, or ask the agent to, including the brief for the new agent:
+
+```sh
+tinyarms new . other-task --agent "Claude Code" --prompt "$(cat handoff.md)"
+```
+
+`.` means the repo this folder belongs to. The new workspace gets its own branch from the latest default branch (not from the current workspace's branch), its own folder and its own tab, so the current workspace is left exactly as it was. `--prompt` is the new agent's first message: it starts working on it right away. Pass a branch name or PR URL instead of a new name to open that instead.
 
 ### Pull requests
 

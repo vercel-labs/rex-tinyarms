@@ -1,8 +1,9 @@
 #!/bin/zsh
 # tinyarms: Conductor-style git worktree workspaces for Rex.
 #
-#   tinyarms new [REPO] [NAME|BRANCH|PR-URL] [--agent NAME]
-#                                      open a workspace: a new branch from origin/main, an existing branch, or a PR
+#   tinyarms new [REPO] [NAME|BRANCH|PR-URL] [--agent NAME] [--prompt TEXT]
+#                                      open a workspace: a new branch from origin/main, an existing branch, or a PR;
+#                                      --prompt starts its agent on TEXT
 #   tinyarms archive [NAME] [--yes]    save unsaved work as a WIP commit, remove the folder (keeping the branch), close the tab
 #   tinyarms restore [NAME]            recreate an archived workspace and resume its agent
 #   tinyarms forget NAME               remove an archived workspace's record (its branch is untouched)
@@ -726,8 +727,8 @@ repo_for_github() { # owner repo
 }
 
 # A workspace on a pull request's branch. Pushing from it updates the PR.
-cmd_new_pr() { # url [agent]
-  local url=${1%/} agent_choice=${2:-}
+cmd_new_pr() { # url [agent] [prompt]
+  local url=${1%/} agent_choice=${2:-} prompt=${3:-}
   local -a parts=( ${(s:/:)${url#https://github.com/}} )
   local owner=$parts[1] gh_repo=$parts[2] number=$parts[4]
   local repo; repo=$(repo_for_github "$owner" "$gh_repo") ||
@@ -737,18 +738,21 @@ cmd_new_pr() { # url [agent]
   [[ $(jq -r .isCrossRepository <<<"$pr") == false ]] ||
     die "PR #$number comes from a fork, which tinyarms doesn't check out; use gh pr checkout $number in a workspace"
   info "PR #$number: $(jq -r .title <<<"$pr") ($(jq -r .headRefName <<<"$pr"))"
-  open_branch_workspace "$repo" "$(jq -r .headRefName <<<"$pr")" "$(jq -r .baseRefName <<<"$pr")" "$agent_choice" "$number"
+  open_branch_workspace "$repo" "$(jq -r .headRefName <<<"$pr")" "$(jq -r .baseRefName <<<"$pr")" "$agent_choice" "$number" "$prompt"
 }
 
 # Open a workspace on a branch: one that exists locally or on origin, or a new
 # one made from origin/<base>. A workspace already on the branch is shown, or
-# restored if archived. The workspace is named after the branch.
-open_branch_workspace() { # repo branch base [agent] [pr]
-  local repo=$1 branch=$2 base=$3 agent_choice=${4:-} pr=${5:-}
+# restored if archived. The workspace is named after the branch. A prompt is
+# the new agent's first message.
+open_branch_workspace() { # repo branch base [agent] [pr] [prompt]
+  local repo=$1 branch=$2 base=$3 agent_choice=${4:-} pr=${5:-} prompt=${6:-}
   local f
   for f in ${(f)"$(state_all)"}; do
     [[ $(jq -r .repo "$f") == $repo && $(jq -r .branch "$f") == $branch ]] || continue
     local ws=$(jq -r .name "$f")
+    # Its agent is already running, or resumes its own conversation.
+    [[ -z $prompt ]] || die "branch $branch already has the workspace '$ws', so the prompt wasn't sent"
     if [[ $(jq -r .status "$f") == active ]]; then
       info "It's already open as '$ws'."
       select_session "$(jq -r .session_id "$f")" "$(jq -r .window_id "$f")" "$ws"
@@ -766,6 +770,11 @@ open_branch_workspace() { # repo branch base [agent] [pr]
   [[ -e $sf ]] && die "a workspace named '$name' already exists for ${repo:t} (archived? try 'tinyarms restore $name')"
 
   local agent; agent=$(pick_agent "$agent_choice") || return 1
+  local -a start=( ${(z)"$(agent_field "$agent" 2)"} )
+  if [[ -n $prompt ]]; then
+    (( ${#start} )) || die "$agent has no agent to send the prompt to"
+    start+=( "$prompt" )   # one argument, never parsed by a shell
+  fi
   local how
   if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
     how="on $branch"
@@ -793,7 +802,7 @@ open_branch_workspace() { # repo branch base [agent] [pr]
       checkout_workspace "$repo" "$base" "$branch" "$dir"
     fi
     start_spare "$repo"
-    opened=$(open_workspace "$repo" "$name" "$dir" ${(z)"$(agent_field "$agent" 2)"}) || die "couldn't open a Rex tab"
+    opened=$(open_workspace "$repo" "$name" "$dir" "${start[@]}") || die "couldn't open a Rex tab"
     sid=${opened% *} wid=${opened#* }
     state_write "$sf" "$(jq -n --arg name "$name" --arg repo "$repo" --arg path "$dir" --arg base "$base" --arg branch "$branch" \
       --arg sid "$sid" --arg wid "$wid" --arg agent "$agent" --arg pr "$pr" --arg now "$(date -u +%FT%TZ)" \
@@ -830,17 +839,21 @@ place_worktree() { # repo dir label switch_args add_args
 }
 
 cmd_new() {
-  local agent_choice=""
+  local agent_choice="" prompt=""
   local -a pos=()
   while (( $# )); do
-    case $1 in --agent) agent_choice=${2:-}; shift 2 ;; --agent=*) agent_choice=${1#*=}; shift ;; *) pos+=$1; shift ;; esac
+    case $1 in
+      --agent) agent_choice=${2:-}; shift 2 ;; --agent=*) agent_choice=${1#*=}; shift ;;
+      --prompt) prompt=${2:-}; shift 2 ;; --prompt=*) prompt=${1#*=}; shift ;;
+      *) pos+=$1; shift ;;
+    esac
   done
   set -- "${pos[@]}"
   local repo=${1:-} name=${2:-}
-  if is_pr_url "$repo"; then cmd_new_pr "$repo" "$agent_choice"; return; fi
+  if is_pr_url "$repo"; then cmd_new_pr "$repo" "$agent_choice" "$prompt"; return; fi
   if [[ -z $repo ]]; then
     repo=$(pick_repo) || return 1
-    if [[ $repo == pr:* ]]; then cmd_new_pr "${repo#pr:}" "$agent_choice"; return; fi
+    if [[ $repo == pr:* ]]; then cmd_new_pr "${repo#pr:}" "$agent_choice" "$prompt"; return; fi
   elif is_path "$repo" || [[ -d $repo ]]; then
     repo=$(add_repo "$repo") || return 1
   else
@@ -856,19 +869,19 @@ cmd_new() {
     local -a parts=( ${(s:/:)${name#https://github.com/}} )
     [[ $(repo_for_github $parts[1] $parts[2]) == $repo ]] ||
       die "that PR is in github.com/$parts[1]/$parts[2], not ${repo:t}; paste it at the repo picker instead"
-    cmd_new_pr "$name" "$agent_choice"; return
+    cmd_new_pr "$name" "$agent_choice" "$prompt"; return
   fi
   local base; base=$(default_branch "$repo") || return 1
   # An existing branch, here or on origin, is opened as is; anything else
   # becomes a new branch.
   if git -C "$repo" show-ref --verify --quiet "refs/heads/$name" ||
      git -C "$repo" ls-remote --exit-code --heads origin "$name" >/dev/null 2>&1; then
-    open_branch_workspace "$repo" "$name" "$base" "$agent_choice"; return
+    open_branch_workspace "$repo" "$name" "$base" "$agent_choice" "" "$prompt"; return
   fi
   name=$(slugify "$name")
   [[ -n $name ]] || die "a name is required"
   git check-ref-format --branch "$name" >/dev/null 2>&1 || die "'$name' isn't a valid branch name"
-  open_branch_workspace "$repo" "$name" "$base" "$agent_choice"
+  open_branch_workspace "$repo" "$name" "$base" "$agent_choice" "" "$prompt"
 }
 
 unsaved_summary() { # dir: prints what would be lost, empty if nothing
@@ -1403,7 +1416,7 @@ main() {
     revive) cmd_revive "$@" ;;
     revive-prompt) cmd_revive_prompt ;;
     ui) cmd_ui "$@" ;;
-    help|-h|--help) sed -n '2,18p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+    help|-h|--help) sed -n '2,19p' "$SELF" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command '$cmd' (see tinyarms help)" ;;
   esac
 }

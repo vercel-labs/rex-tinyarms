@@ -793,6 +793,31 @@ check "an agent working clears it"          test "$(window_label $SLS $SLW)" = "
 check "and its time is kept"                test -n "$(st ${KP}alpha--sleepy last_active)"
 $W archive sleepy --yes >/dev/null 2>&1
 
+# 34. --prompt starts the new agent on that text, as one argument.
+mkdir -p $T/argbin
+print -l '#!/bin/sh' "printf '%s\\n' \"\$#\" \"\$@\" > $T/prompt-args" 'exec sleep 300' > $T/argbin/agent
+chmod +x $T/argbin/agent
+print -l "Rec | $T/argbin/agent | | " "Shell | | | " > $T/agents-prompt.conf
+PROMPT_TEXT=$'Fix the "flaky" test; then\nreport back $HOME'
+TINYARMS_AGENTS_FILE=$T/agents-prompt.conf $W new ${KP}alpha prompted --agent Rec --prompt "$PROMPT_TEXT" >/dev/null 2>&1
+for i in {1..40}; do [[ -s $T/prompt-args ]] && break; sleep 0.25; done
+check "the prompt is the agent's one argument" test "$(head -1 $T/prompt-args)" = 1
+check "and arrives exactly as given"        test "$(tail -n +2 $T/prompt-args)" = "$PROMPT_TEXT"
+OUT=$(TINYARMS_AGENTS_FILE=$T/agents-prompt.conf $W new ${KP}alpha prompted --prompt "again" 2>&1)
+check "an existing workspace refuses a prompt" eval '[[ $OUT == *"the prompt wasn'"'"'t sent"* ]]'
+OUT=$(TINYARMS_AGENTS_FILE=$T/agents-prompt.conf $W new ${KP}alpha shell-prompted --agent Shell --prompt "hi" 2>&1)
+check "a plain shell refuses a prompt"      eval '[[ $OUT == *"no agent to send the prompt to"* && ! -e $T/ws/${KP}alpha/shell-prompted ]]'
+pkill -f "$T/argbin/agent" 2>/dev/null
+$W archive prompted --yes >/dev/null 2>&1
+
+# Never a real agent: real ones call a model and cost tokens. A test pointing
+# at an agents file it didn't write gets tinyarms' defaults, which start the
+# real claude, codex, pi and fx, so every agents file must start stand-ins only.
+check "no agents file starts a real agent"  eval '! awk -F"|" '"'"'!/^#/ && NF > 1 { gsub(/ /, "", $2); if ($2 ~ /^(claude|codex|pi|fx)$/) bad = 1 } END { exit !bad }'"'"' $T/agents*.conf'
+real_agents() { local p c; for p in $(pgrep -x claude; pgrep -x codex; pgrep -x pi; pgrep -x fx); do
+  c=$(lsof -a -p $p -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'); [[ $c == $T/* ]] && print $p; done; return 0 }
+check "no real agent runs in a test folder" test -z "$(real_agents)"
+
 # Clean up: archive everything, close test sessions, remove the temp folder.
 for f in $T/ws/.tinyarms/*.json(N); do
   [[ $(jq -r .status $f) == active ]] && $W archive $(jq -r .name $f) --yes >/dev/null 2>&1
