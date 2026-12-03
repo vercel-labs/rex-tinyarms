@@ -24,8 +24,8 @@
 --                bindings for those keys)
 --   stale_days   days without activity before a tab's label ends in 🕒
 --                (default 3)
---   subagents    true to show each running Claude Code or fx subagent in a
---                floating layer on the right of its workspace tab (default false)
+--   subagents    true to give each running Claude Code or fx subagent a
+--                minimized floating pane in its workspace tab (default false)
 --   background   false to skip the background process that keeps tab labels,
 --                closed tabs and the list of running agents up to date
 --                (default true)

@@ -16,7 +16,7 @@
 # Settings (environment):
 #   TINYARMS_HOME         where workspaces live (default ~/rex-workspaces)
 #   TINYARMS_AGENTS_FILE  the agents New Workspace offers (default ~/.config/tinyarms/agents.conf)
-#   TINYARMS_SUBAGENTS    1 to show running subagents in a floating layer in their workspace tab
+#   TINYARMS_SUBAGENTS    1 to give running subagents a minimized floating pane in their workspace tab
 
 SELF=${0:A}
 emulate -L zsh
@@ -45,6 +45,7 @@ TAB_MARK='⎇'
 STALE_MARK='🕒'                              # ends the label of a tab with no recent activity
 STALE_DAYS=${TINYARMS_STALE_DAYS:-3}
 REFRESH_SECONDS=${TINYARMS_REFRESH_SECONDS:-60}
+CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}   # Claude Code's transcripts, for activity and subagents
 
 mkdir -p "$STATE_DIR"
 
@@ -1029,16 +1030,17 @@ JQ_EPOCH='def epoch: sub("\\.[0-9]+"; "") |
   end;'
 
 # When anything last happened in a workspace, in epoch seconds: the newest of
-# its agent last working or asking for something (kept in the record, since Rex forgets them
+# its agent last working, finishing or asking for something (kept in the record, since Rex forgets them
 # on restart), its last commit, its changed files, and its creation or restore.
 last_activity() { # record session window
   local f=$1 dir=$(jq -r .path "$1") t newest=0 b
-  # Agents report each change of state to Rex. Only working or waiting for
-  # the user counts: a resumed agent reports "idle" just by starting.
+  # Agents report each change of state to Rex. Everything but idle counts: a
+  # resumed agent reports "idle" just by starting. Done counts because a
+  # short turn can start and finish between two checks, leaving only done.
   local agent=0
   for b in $(rex window ls -s "$2" --json 2>/dev/null | jq -r --arg w "$3" '.windows[]? | select(.window_id == $w) | .layers[]?.blocks[]?.block_id'); do
     t=$(rex block call -s "$2" -b "$b" program_status '{}' 2>/dev/null |
-      jq -r "$JQ_EPOCH"' [.records[]? | select(.state == "working" or .state == "blocked") | .updated_at | epoch] | max // 0' 2>/dev/null) || t=0
+      jq -r "$JQ_EPOCH"' [.records[]? | select(.state != "idle") | .updated_at | epoch] | max // 0' 2>/dev/null) || t=0
     (( ${t:-0} > agent )) && agent=$t
   done
   local saved=$(jq -r "$JQ_EPOCH"' [.last_active, .created_at] | map(select(. != null) | epoch) | max // 0' "$f")
@@ -1047,6 +1049,10 @@ last_activity() { # record session window
     saved=$agent
   fi
   newest=$saved
+  # Not every agent reports to Rex every time, so also: Claude Code writes a
+  # line to its session transcript for every message.
+  local -a tr=( $CLAUDE_DIR/projects/${dir//[^A-Za-z0-9]/-}/*.jsonl(Nom[1]) ) mt
+  (( ${#tr} )) && zstat -A mt +mtime -- $tr[1] 2>/dev/null && (( mt[1] > newest )) && newest=${mt[1]}
   t=$(git -C "$dir" log -1 --format=%ct 2>/dev/null) && (( ${t:-0} > newest )) && newest=$t
   local -a changed=( ${(0)"$(git -C "$dir" ls-files -z -m -o --exclude-standard 2>/dev/null)"} )
   if (( ${#changed} )); then
@@ -1188,44 +1194,128 @@ cmd_watch() {
   done
 }
 
-# ---- Subagents: each running Claude Code or fx subagent gets a pane in a
-# floating layer on the right of its workspace tab, showing its transcript as
-# it's written. The pane closes when the subagent finishes, and the layer with
-# its last pane.
+# ---- Subagents: each running Claude Code or fx subagent gets a minimized
+# floating pane in its workspace tab, showing its transcript as it's written.
+# The pane closes when the subagent ends.
 #
-#   Claude Code  ~/.claude/projects/<folder>/<session>/subagents/agent-<id>.jsonl,
-#                finished once agent-<id>.meta.json says so
-#   fx           ~/.fx/sessions/<id>/events.jsonl, for a session.json with
-#                subagent_child set; finished at its turn_completed event
+#   Claude Code  ~/.claude/projects/<folder>/<session>/subagents/agent-<id>.jsonl.
+#                A background subagent has ended when the latest news about it
+#                in its session's transcript (<session>.jsonl) says it finished.
+#                Its own files can't tell: meta.json says finished, and it calls
+#                SubagentHandback, each time it stops to wait on its own
+#                background work. It has also ended once its Claude session has,
+#                since Claude lists running ones in sessions/<pid>.json.
+#   fx           ~/.fx/sessions/v2/<id>/log.jsonl, whose first record
+#                (session_created) says role child; ended once its parent's log
+#                reports child_finished for it, or after an hour without a word,
+#                since fx never marks a crashed one
+#
+# The subagents process decides when one has ended and leaves a marker file;
+# the pane exits when it sees it. It checks every 2 seconds, so each pass
+# reads only what changed and starts as few programs as it can: what a file
+# says that never changes is read once and remembered.
 
-SUBAGENT_IDLE_MINUTES=15   # neither marks a crashed subagent finished
+SUBAGENT_FX_IDLE_MINUTES=60
+ENDED_DIR=$STATE_DIR/subagents-ended
+FX_SESSIONS=${FX_HOME:-$HOME/.fx}/sessions/v2
+typeset -gA SUBAGENT_ENDED=()  # transcript -> 1 once it has ended, which is for good
+typeset -gA NEWS_READ=()       # parent transcript -> bytes read so far
+typeset -gA NEWS_ENDED=()      # Claude task id or fx child id -> 1 if the latest news says it ended
+typeset -gA FX_CHILD=()        # fx log -> "workspace<TAB>parent id", or "-" if it isn't a child
+typeset -gA CLAUDE_SHAPE=()    # Claude subagent transcript -> its requestShape
+typeset -gA LIVE_CLAUDE=()     # Claude session ids running now, refreshed each pass
 
-# Transcripts of the subagents running in DIR: not finished, and written to recently.
-running_subagents() { # dir
-  local log claude=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/${1//[^A-Za-z0-9]/-}
-  for log in "$claude"/*/subagents/agent-*.jsonl(Nmm-$SUBAGENT_IDLE_MINUTES) \
-             "${FX_HOME:-$HOME/.fx}"/sessions/*/events.jsonl(Nmm-$SUBAGENT_IDLE_MINUTES); do
-    if [[ $log:t == events.jsonl ]]; then
-      jq -e --arg d "$1" '.subagent_child == true and .workspace_root == $d' "${log:h}/session.json" >/dev/null 2>&1 || continue
-    fi
-    subagent_over "$log" || print -r -- "$log"
+# Sets REPLY to the file that marks a subagent ended.
+ended_marker() { # transcript
+  if [[ $1:t == log.jsonl ]]; then REPLY=$ENDED_DIR/fx-${1:h:t}; else REPLY=$ENDED_DIR/${1:t:r}; fi
+}
+
+# Claude lists each running session in sessions/<pid>.json.
+refresh_live_claude() {
+  LIVE_CLAUDE=()
+  local f
+  for f in $CLAUDE_DIR/sessions/*.json(N); do
+    kill -0 ${f:t:r} 2>/dev/null || continue
+    [[ $(<$f) =~ '"sessionId":"([^"]+)"' ]] && LIVE_CLAUDE[$match[1]]=1
   done
   return 0
 }
 
-subagent_over() { # transcript
-  if [[ $1:t == events.jsonl ]]; then
-    tail -n 1 "$1" 2>/dev/null | jq -e '.event.turn_completed' >/dev/null 2>&1 && return 0
-  else
-    jq -e '.finished == true' "${1%.jsonl}.meta.json" >/dev/null 2>&1 && return 0
+# What an fx log's first record says, remembered: it never changes.
+fx_child() { # log -> REPLY "workspace<TAB>parent" or "-"
+  if [[ -z ${FX_CHILD[$1]:-} ]]; then
+    local first=; read -r first < "$1" 2>/dev/null || true
+    FX_CHILD[$1]=$(jq -r 'select(.kind == "session_created" and .role == "child") | "\(.workspace)\t\(.parent)"' <<<"$first" 2>/dev/null)
+    : ${FX_CHILD[$1]:=-}
   fi
-  local -a mt; zstat -A mt +mtime -- "$1" 2>/dev/null || return 0
-  (( EPOCHSECONDS - mt[1] > SUBAGENT_IDLE_MINUTES * 60 ))
+  REPLY=${FX_CHILD[$1]}
 }
 
+# Transcripts of the subagents running in DIR that don't have a pane yet.
+running_subagents() { # dir shown-file
+  local log line
+  local -A shown=()
+  for line in ${(f)"$(<$2)"}; do shown[$line]=1; done
+  for log in $CLAUDE_DIR/projects/${1//[^A-Za-z0-9]/-}/*/subagents/agent-*.jsonl(Nmd-1) \
+             $FX_SESSIONS/*/log.jsonl(Nmm-$SUBAGENT_FX_IDLE_MINUTES); do
+    [[ -z ${SUBAGENT_ENDED[$log]:-} && -z ${shown[$log]:-} ]] || continue
+    if [[ $log:t == log.jsonl ]]; then fx_child "$log"; [[ ${REPLY%%$'\t'*} == $1 ]] || continue; fi
+    if subagent_ended "$log"; then SUBAGENT_ENDED[$log]=1; else print -r -- "$log"; fi
+  done
+  return 0
+}
+
+subagent_ended() { # transcript
+  local -a mt
+  if [[ $1:t == log.jsonl ]]; then
+    fx_child "$1"
+    read_news "$FX_SESSIONS/${REPLY#*$'\t'}/log.jsonl" '"child_finished"' "$FX_NEWS_JQ"
+    [[ -n ${NEWS_ENDED[${1:h:t}]:-} ]] && return 0
+    zstat -A mt +mtime -- "$1" 2>/dev/null || return 0
+    (( EPOCHSECONDS - mt[1] > SUBAGENT_FX_IDLE_MINUTES * 60 ))
+    return
+  fi
+  # .../projects/<folder>/<session>/subagents/agent-<id>.jsonl: the session's
+  # transcript is <session>.jsonl, two folders up.
+  read_news "${1:h:h}.jsonl" '"task_status"|<task-id>' "$CLAUDE_NEWS_JQ"
+  [[ -n ${NEWS_ENDED[${${1:t:r}#agent-}]:-} ]] && return 0
+  # A foreground subagent never waits in the background, so finished is final.
+  if [[ -z ${CLAUDE_SHAPE[$1]:-} ]]; then
+    [[ $(<${1%.jsonl}.meta.json) =~ '"requestShape":"([^"]*)"' ]] 2>/dev/null && CLAUDE_SHAPE[$1]=$match[1]
+  fi
+  [[ ${CLAUDE_SHAPE[$1]:-} != (|background) && $(<${1%.jsonl}.meta.json) == *'"finished":true'* ]] 2>/dev/null && return 0
+  [[ -z ${LIVE_CLAUDE[${1:h:h:t}]:-} ]]
+}
+
+# Read what's new in a parent's transcript and note the latest news about each
+# subagent in it: FILTER prints "id<TAB>ended" or "id<TAB>running". These files
+# grow large, so read only what was added, plus some overlap for a line that was
+# still being written last time (reading one twice is harmless).
+read_news() { # transcript pattern filter
+  local -a st; zstat -A st +size -- "$1" 2>/dev/null || return 0
+  local seen=${NEWS_READ[$1]:-0} id state
+  (( st[1] > seen )) || return 0
+  while IFS=$'\t' read -r id state; do
+    [[ -n $id ]] && NEWS_ENDED[$id]=${state:#running}
+  done < <(tail -c +$(( seen > 65536 ? seen - 65535 : 1 )) "$1" | grep -E "$2" | jq -rR "$3" 2>/dev/null || true)
+  NEWS_READ[$1]=${st[1]}
+}
+
+# Claude's news: task notifications and task_status records. A notification
+# that a subagent is "waiting on its own background work" also says
+# completed, so only a later one counts.
+CLAUDE_NEWS_JQ='fromjson? |
+  ( .attachment? | select(type == "object" and .type? == "task_status") | [.taskId, .status, ""] ),
+  ( [.attachment.prompt?, .content?, .message.content?][] | strings |
+    scan("<task-id>([^<]*)</task-id>[^\u0000]*?<status>([^<]*)</status>(?:[^\u0000]*?<summary>([^<]*)</summary>)?") ) |
+  select(.[0] != null) | "\(.[0])\t\(if (.[1] | test("^(completed|failed|killed|stopped|cancell?ed|error)$")) and
+    ((.[2] // "") | test("waiting on its own background work") | not) then "ended" else "running" end)"'
+FX_NEWS_JQ='fromjson? | select(.kind == "child_finished") | "\(.child)\tended"'
+
 subagent_title() { # transcript
-  if [[ $1:t == events.jsonl ]]; then
-    jq -r 'select(.event.user) | .event.user.text | split("\n")[0] | .[0:60]' "$1" 2>/dev/null | head -n 1
+  if [[ $1:t == log.jsonl ]]; then   # the title fx gives it, else its task
+    jq -rn '[inputs] | (map(select(.kind == "set" and .key == "title") | .value) | last) //
+      (map(select(.type == "user") | .data.text) | first // "subagent" | split("\n")[0] | .[0:60])' "$1" 2>/dev/null
   else
     jq -r '.description // "subagent"' "${1%.jsonl}.meta.json" 2>/dev/null
   fi
@@ -1238,12 +1328,14 @@ def tool($name; $in): "\u001b[36m▸ \($name)\u001b[0m " +
   ($in | .description // .command // .file_path // .path // .pattern // .url // .query // .prompt // "" | short);
 def task: "\u001b[2m" + (split("\n")[0:6] | join("\n")) + "\u001b[0m\n";
 def failed($what): "\u001b[31m  ✗ \($what | short)\u001b[0m";'
+# fx logs a tool when it starts (tool_running) and again when it's done
+# (tool_call); show the first. Text shows once it's final (assistant).
 JQ_FX="$JQ_SHORT"'
-fromjson? // empty | .event |
-if .user then .user.text | task
-elif .assistant then .assistant.text // "" | sub("\\s+$"; "") | select(length > 0)
-elif .tool_call then tool(.tool_call.tool_name; .tool_call.arguments_json | fromjson? // {})
-elif .tool_result then select(.tool_result.status == "failure") | failed("\(.tool_result.tool_name) failed")
+fromjson? // empty | select(.kind == "item") | .data as $d |
+if .type == "user" then $d.text | task
+elif .type == "assistant" then $d.text // "" | sub("\\s+$"; "") | select(length > 0)
+elif .type == "tool_running" then tool($d.tool_name; $d.arguments_json | fromjson? // {})
+elif .type == "tool_result" then select($d.status == "failure") | failed("\($d.tool_name) failed")
 else empty end'
 JQ_CLAUDE="$JQ_SHORT"'
 fromjson? // empty |
@@ -1260,68 +1352,66 @@ elif .type == "user" then
 else empty end'
 
 # The pane's program: print the transcript as it grows, then exit (closing
-# the pane) a few seconds after the subagent finishes.
-cmd_subagent_view() { # transcript
-  local log=$1 n=0 total render=$JQ_CLAUDE
-  [[ $log:t == events.jsonl ]] && render=$JQ_FX
+# the pane) a few seconds after the subagents process marks it ended.
+cmd_subagent_view() { # transcript marker
+  local log=$1 marker=$2 n=0 total render=$JQ_CLAUDE
+  [[ $log:t == log.jsonl ]] && render=$JQ_FX
   print -P -- "%B${$(subagent_title "$log")//\%/%%}%b"
+  local -a st; local size=-1
   while true; do
-    # Whole lines only: wc counts newlines, so a line still being written waits.
-    total=$(wc -l < "$log" 2>/dev/null || print 0)
-    if (( total > n )); then
-      sed -n "$(( n + 1 )),${total}p" "$log" | jq -rR "$render" 2>/dev/null || true
-      n=$total
+    zstat -A st +size -- "$log" 2>/dev/null || st=( 0 )
+    if (( st[1] != size )); then   # read it only when it has grown
+      size=${st[1]}
+      # Whole lines only: wc counts newlines, so a line still being written waits.
+      total=$(wc -l < "$log" 2>/dev/null || print 0)
+      if (( total > n )); then
+        sed -n "$(( n + 1 )),${total}p" "$log" | jq -rR "$render" 2>/dev/null || true
+        n=$total
+      fi
     fi
-    subagent_over "$log" && break
+    [[ -e $marker ]] && break
     sleep 1
   done
   print -P -- "\n%F{green}✓ done%f"
   sleep 3
 }
 
-# Add a pane for a subagent to its tab's subagent layer, creating the layer if
-# there is none and bringing it back if it's minimized. Focus stays put.
+# Give a subagent its own floating pane in its tab, minimized: Rex lines up
+# minimized panes itself, and you open the ones you want to watch.
 show_subagent() { # session window transcript
-  local sid=$1 wid=$2 log=$3 lf=$STATE_DIR/subagents/${2#window:}.layer layer= view found
+  local sid=$1 wid=$2 log=$3
   local title; title=$(subagent_title "$log")
-  local block; block=$(jq -nc --arg label "◇ $title" --arg self "$SELF" --arg log "$log" \
-    '{block: {flavor: "com.superlogical.terminal.shell", label: $label, options: {command: [$self, "subagent-view", $log]}}}')
-  [[ -f $lf ]] && layer=$(<$lf)
-  view=$(rex api call -s "$sid" session.view '{}') || return 1
-  found=$(jq -r --arg w "$wid" --arg l "$layer" '.windows[] | select(.window_id == $w) | .layers[] |
-    select(.layer_id == $l) | "\(.blocks[-1].block_id) \(.state // "normal")"' <<<"$view")
-  if [[ -n $found ]]; then
-    rex api call -s "$sid" session.new_split "$(jq -nc --arg a "${found% *}" --argjson l "$block" \
-      '{anchor_id: $a, direction: "vertical", side: "after", layout: $l}')" >/dev/null || return 1
-    if [[ ${found#* } == minimized ]]; then
-      rex api call -s "$sid" session.set_layer_state "$(jq -nc --arg l "$layer" '{layer_id: $l, state: "normal"}')" >/dev/null || true
-    fi
-    return 0
-  fi
-  jq -e --arg w "$wid" '.windows[] | select(.window_id == $w)' <<<"$view" >/dev/null || return 1
-  layer=$(rex api call -s "$sid" session.new_layer "$(jq -nc --arg w "$wid" --argjson l "$block" \
-    '{window_id: $w, bounds: [0.6, 0.03, 0.39, 0.94], layout: $l}')" | jq -r .layer_id) || return 1
-  print -r -- "$layer" > "$lf"
+  ended_marker "$log"
+  local block; block=$(jq -nc --arg label "◇ $title" --arg self "$SELF" --arg log "$log" --arg marker "$REPLY" \
+    '{block: {flavor: "com.superlogical.terminal.shell", label: $label, options: {command: [$self, "subagent-view", $log, $marker]}}}')
+  windows_of "$sid" | grep -qxF -- "$wid" || return 1
+  local layer; layer=$(rex api call -s "$sid" session.new_layer "$(jq -nc --arg w "$wid" --argjson l "$block" \
+    '{window_id: $w, bounds: [0.5, 0.05, 0.48, 0.9], layout: $l}')" | jq -r .layer_id) || return 1
+  rex api call -s "$sid" session.set_layer_state "$(jq -nc --arg l "$layer" '{layer_id: $l, state: "minimized"}')" >/dev/null || true
 }
 
-# Give each newly running subagent a pane. A subagent gets one pane only, so
-# one you close stays closed. Panes are keyed by transcript path.
+# Mark the subagents with a pane that have ended, and give each newly running
+# one a pane. A subagent gets one pane only, so one you close stays closed.
+# Panes are keyed by transcript path.
 subagents_once() {
-  local dir=$STATE_DIR/subagents; mkdir -p "$dir"
+  local dir=$STATE_DIR/subagents; mkdir -p "$dir" "$ENDED_DIR"
   local -a files=( ${(f)"$(state_all)"} ) live=()
   (( ${#files} )) || return 0
-  local f sid wid path_ log shown
+  local f sid wid path_ log shown marker
+  refresh_live_claude
   while IFS=$'\t' read -r sid wid path_; do
     live+=( ${wid#window:} )
-    local -a logs=( ${(f)"$(running_subagents "$path_")"} )
-    (( ${#logs} )) || continue
     shown=$dir/${wid#window:}; : >> "$shown"
-    for log in $logs; do
-      grep -qxF -- "$log" "$shown" && continue
+    for log in ${(f)"$(<$shown)"}; do
+      ended_marker "$log"; marker=$REPLY   # subagent_ended uses REPLY too
+      [[ -e $marker ]] || ! subagent_ended "$log" || : > "$marker"
+    done
+    for log in ${(f)"$(running_subagents "$path_" "$shown")"}; do
       show_subagent "$sid" "$wid" "$log" && print -r -- "$log" >> "$shown"
     done
   done < <(jq -r 'select(.status == "active" and .window_id != null) | [.session_id, .window_id, .path] | @tsv' $files)
-  for f in "$dir"/*(N); do (( ${live[(Ie)${${f:t}%.layer}]} )) || rm -f -- "$f"; done
+  for f in "$dir"/*(N); do (( ${live[(Ie)${f:t}]} )) || rm -f -- "$f"; done
+  rm -f -- "$ENDED_DIR"/*(Nmd+2)
 }
 
 cmd_subagents() { # [--once]

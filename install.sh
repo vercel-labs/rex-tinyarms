@@ -109,7 +109,7 @@ $old_guard
   -- Days without activity (agent, commits, file changes) before a tab's label ends in 🕒.
   -- stale_days = 3,
 
-  -- Show each running Claude Code or fx subagent in a floating layer on the right of its workspace tab.
+  -- Give each running Claude Code or fx subagent a minimized floating pane in its workspace tab.
   -- subagents = true,
 
   -- Turn off PR labels, closed-tab handling and saving running agents.

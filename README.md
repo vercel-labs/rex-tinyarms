@@ -86,12 +86,12 @@ Paste a PR URL into the repo picker (or at the name prompt, for that repo), or p
 ### Tabs
 
 - **Labels:** workspace tabs read `⎇ name · PR#123 open`. The PR state is looked up for the branch the folder is on now, so it follows agents that switch branches, and refreshes about once a minute.
-- **Old tabs:** a tab with no activity for 3 days ends in 🕒, after the PR state. Activity is the agent working or waiting on you (as it reports to Rex), a commit, or a changed file. Set `stale_days` in `settings.lua` to change the 3.
+- **Old tabs:** a tab with no activity for 3 days ends in 🕒, after the PR state. Activity is the agent working, finishing a turn or waiting on you (as it reports to Rex), Claude Code writing to its session transcript, a commit, or a changed file. Set `stale_days` in `settings.lua` to change the 3.
 - **Renaming:** rename a workspace tab in Rex as usual. tinyarms keeps your name as the workspace's display name and adds the ⎇ and PR state around it. Restore and `tinyarms list` use it too.
 - **Tabs stay open:** if the agent exits (Ctrl-C, `/exit`, a crash), the tab drops into a shell in the workspace folder. Only you close it.
 - **Go to New Workspace** (ctrl+cmd+g) jumps to the tab last opened by New or Restore. Rex doesn't let tinyarms switch tabs on its own without Remote Control, so this takes one key press.
 - **Agent status** (working, waiting, done) comes from Rex: agents that report it, like Claude Code, show it in their tab, the Activity sidebar and notifications.
-- **Subagents** (off by default; set `subagents = true` in `settings.lua`): while Claude Code or fx runs subagents in a workspace, a floating layer on the right of its tab shows one pane per subagent, labeled with its task. Each pane shows what the subagent says and every tool it calls, as its transcript is written. Focus stays in the agent's pane, so typing isn't interrupted. A pane closes when its subagent finishes, and the layer closes with its last pane. Minimize the layer whenever you like; it comes back when another subagent starts. This works for Claude Code and fx, whose subagent transcripts tinyarms reads from `~/.claude/projects` and `~/.fx/sessions`.
+- **Subagents** (off by default; set `subagents = true` in `settings.lua`): while Claude Code or fx runs subagents in a workspace, each subagent gets its own floating pane in the tab, labeled with its task. It starts minimized, so Rex lines it up with the others and nothing covers your work; open the ones you want to watch. A pane shows what the subagent says and every tool it calls, as its transcript is written, and closes when the subagent finishes. A subagent waiting on its own background work hasn't finished, so its pane stays. A pane you close stays closed. This works for Claude Code and fx, whose subagent transcripts tinyarms reads from `~/.claude/projects` and `~/.fx/sessions/v2` (fx 0.0.18 or later).
 
 ### Archive and Restore
 
@@ -154,7 +154,7 @@ return {
 | `keys` | `true` | `false` for no shortcuts, or a table such as `{ new = "ctrl+cmd+n", jump = false }` |
 | `guard_close` | `false` | Protect cmd+w and alt+cmd+w, as above |
 | `stale_days` | `3` | Days without activity before a tab's label ends in 🕒 |
-| `subagents` | `false` | `true` shows running Claude Code and fx subagents in a floating layer in their tab |
+| `subagents` | `false` | `true` gives running Claude Code and fx subagents a minimized floating pane in their tab |
 | `background` | `true` | `false` turns off PR labels, closed-tab handling and agent saving |
 
 Environment variables: `TINYARMS_HOME` (where workspaces live), `TINYARMS_AGENTS_FILE` (another agents file), and, for `install.sh`, `TINYARMS_BIN_DIR` and Rex's own `REX_CONFIG`.
