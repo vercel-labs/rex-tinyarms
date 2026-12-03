@@ -1,7 +1,7 @@
 #!/bin/zsh
-# Install tinyarms: link the CLI onto your PATH, link the Lua module into your
-# Rex config folder, write ~/.config/tinyarms/install.lua, and load it from
-# init.lua. Safe to run again.
+# Install tinyarms: link the CLI (dist/tinyarms, which ./build.sh makes) onto
+# your PATH, link the Lua module into your Rex config folder, write
+# ~/.config/tinyarms/install.lua, and load it from init.lua. Safe to run again.
 #
 #   ./install.sh [--guard-close] [--no-reload]
 #
@@ -16,6 +16,7 @@ emulate -L zsh
 setopt err_exit no_unset pipe_fail
 
 REPO=${0:A:h}
+TINYARMS=$REPO/dist/tinyarms   # the binary to install
 BIN_DIR=${TINYARMS_BIN_DIR:-$HOME/.local/bin}
 if [[ -n ${REX_CONFIG:-} ]]; then INIT=$REX_CONFIG
 else INIT=${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua; fi
@@ -36,8 +37,9 @@ say() { print -- "$*" }
 # ---- checks
 [[ $(uname) == Darwin ]] || fail "tinyarms supports macOS only for now"
 missing=()
-for c in rex git jq fzf perl lsof; do command -v $c >/dev/null || missing+=$c; done
+for c in rex git fzf lsof; do command -v $c >/dev/null || missing+=$c; done
 (( ${#missing} )) && fail "missing required commands: ${missing[*]}"
+[[ -x $TINYARMS ]] || fail "${TINYARMS#$REPO/} is missing; run ./build.sh first (it needs Go)"
 command -v gh >/dev/null || say "note: gh isn't installed, so tabs won't show PR state (brew install gh)"
 command -v claude >/dev/null || say "note: claude isn't on your PATH; edit ~/.config/tinyarms/agents.conf to choose your agents"
 
@@ -66,7 +68,7 @@ fi
 
 # ---- links
 mkdir -p "$BIN_DIR" "$CONFIG_DIR"
-ln -sf "$REPO/bin/tinyarms" "$BIN_DIR/tinyarms"
+ln -sf "$TINYARMS" "$BIN_DIR/tinyarms"
 ln -sf "$REPO/rex/tinyarms.lua" "$CONFIG_DIR/tinyarms.lua"
 say "Linked $BIN_DIR/tinyarms and $CONFIG_DIR/tinyarms.lua"
 

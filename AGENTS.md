@@ -62,6 +62,8 @@ inside it, so mistakes cost the user work, tokens or CPU.
 
 ## Before you call it done
 
+- `./build.sh` builds `dist/tinyarms`; `gofmt -l .` prints nothing, and
+  `go vet ./...` and `go test ./...` pass.
 - The full test suite passes, run on the final code, not on code you edited
   while it ran.
 - Anything that reads an agent's files was checked against a live run of that

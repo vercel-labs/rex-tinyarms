@@ -30,18 +30,19 @@ Conductor-style workspaces for [Rex](https://www.superlogical.com/rex/docs). Eac
 
 ## Install
 
-You need macOS, Rex, `git`, `jq`, `fzf`, `perl` and `lsof`. `gh` is needed for PR labels and for opening PRs, and the agents you want to use need to be on your PATH.
+You need macOS, Rex, `git`, `fzf` and `lsof`, and [Go](https://go.dev/dl/) to build tinyarms. `gh` is needed for PR labels and for opening PRs, and the agents you want to use need to be on your PATH.
 
 ```sh
 git clone https://github.com/vercel-labs/rex-tinyarms ~/src/rex-tinyarms
 cd ~/src/rex-tinyarms
+./build.sh                  # builds dist/tinyarms; needs Go
 ./install.sh                # add --guard-close to also protect cmd+w (see Closing tabs)
 tinyarms repo add ~/src/my-repo
 ```
 
-`install.sh` links `tinyarms` into `~/.local/bin` and `tinyarms.lua` into your Rex config folder, adds `require("tinyarms")` to `init.lua` (backing it up first), and reloads Rex.
+`build.sh` builds the `tinyarms` program into `dist/`. `install.sh` doesn't need Go: it links `dist/tinyarms` into `~/.local/bin` (and stops if you haven't built it yet), links `tinyarms.lua` into your Rex config folder, adds `require("tinyarms")` to `init.lua` (backing it up first), and reloads Rex.
 
-To update, run `git pull && ./install.sh`. Rerunning is safe: it keeps `--guard-close` and never touches your settings (see Settings), and restarts the background processes on the new code. If you used tinyarms under its old name, rex-ws, the same command migrates your install: it replaces the old links and `init.lua` line, and moves the state and config folders.
+To update, run `git pull && ./build.sh && ./install.sh`. Rerunning is safe: it keeps `--guard-close` and never touches your settings (see Settings), and restarts the background processes on the new code. If you used tinyarms under its old name, rex-ws, the same command migrates your install: it replaces the old links and `init.lua` line, and moves the state and config folders.
 
 ## Use
 
