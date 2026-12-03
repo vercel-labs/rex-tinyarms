@@ -1,0 +1,4 @@
+{"type":"last-prompt"}
+{"type":"assistant","timestamp":"2026-12-03T17:19:23.987Z","message":{"role":"assistant","content":[{"type":"text","text":"Neutral placeholder text."}]}}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-03T18:35:50.497Z","content":"<task-notification>\n<task-id>a1b2c3d4e5f6a7b8c</task-id>\n<status>completed</status>\n<summary>Agent \"Review\" finished</summary>\n</task-notification>"}
+{"type":"attachment","timestamp":"2026-12-03T18:35:50.497Z","attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>a1b2c3d4e5f6a7b8c</task-id>\n<status>completed</status>\n<summary>Agent \"Review\" finished</summary>\n</task-notification>"}}

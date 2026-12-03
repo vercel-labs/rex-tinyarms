@@ -1,0 +1,9 @@
+{"v":1,"seq":1,"ts":1796339470074,"kind":"session_created","workspace":"/Users/someone/rex-workspaces/demo/task","role":"child"}
+{"v":1,"seq":13,"ts":1796339471110,"kind":"set","key":"title","value":"Docs audit"}
+{"v":1,"seq":5,"ts":1796339470074,"kind":"turn_started","turn":1}
+{"v":1,"seq":6,"ts":1796339470074,"kind":"item","type":"user","turn":1,"data":{"text":"Audit the docs\nin detail"}}
+{"v":1,"seq":12,"ts":1796339471095,"kind":"item","type":"tool_running","turn":1,"data":{"tool_name":"shell","arguments_json":"{\"path\": \"README.md\"}"}}
+{"v":1,"seq":14,"ts":1796339501358,"kind":"item","type":"tool_call","turn":1,"data":{"tool_name":"shell","arguments_json":"{\"path\": \"README.md\"}"}}
+{"v":1,"seq":15,"ts":1796339501358,"kind":"item","type":"tool_result","turn":1,"data":{"tool_name":"shell","status":"success"}}
+{"v":1,"seq":20,"ts":1796339502577,"kind":"item","type":"assistant","turn":1,"data":{"text":"Neutral placeholder text."}}
+{"v":1,"seq":22,"ts":1796339502577,"kind":"turn_committed","turn":1}
