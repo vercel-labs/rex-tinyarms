@@ -20,7 +20,7 @@ reload=1
 say() { print -- "$*" }
 
 # Stop background processes (their pid files are in the state folder).
-for p in watch events; do
+for p in watch events subagents; do
   f=$STATE_DIR/$p.pid
   # Only the job the file is for: a pid reused after a reboot may be another program.
   what="tinyarms $p"; [[ $p == events ]] && what="do $STATE_DIR/events.lua"

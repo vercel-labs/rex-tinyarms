@@ -16,12 +16,14 @@
 # Settings (environment):
 #   TINYARMS_HOME         where workspaces live (default ~/rex-workspaces)
 #   TINYARMS_AGENTS_FILE  the agents New Workspace offers (default ~/.config/tinyarms/agents.conf)
+#   TINYARMS_SUBAGENTS    1 to show running subagents in a floating layer in their workspace tab
 
 SELF=${0:A}
 emulate -L zsh
 setopt err_return pipe_fail no_unset typeset_silent
 zmodload zsh/datetime # EPOCHSECONDS
 zmodload zsh/system   # zsystem flock: kernel locks, released when their holder exits
+zmodload -F zsh/stat b:zstat
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
@@ -1166,6 +1168,7 @@ cmd_start() {
   [[ -f $REVIVE ]] && detach "$SELF" revive-prompt
   detach "$SELF" watch
   detach "$SELF" events
+  if [[ ${TINYARMS_SUBAGENTS:-} == 1 ]]; then detach "$SELF" subagents; else stop_subagents; fi
 }
 
 cmd_watch() {
@@ -1175,6 +1178,7 @@ cmd_watch() {
   trap '[[ "$(<$pidfile 2>/dev/null)" == $$ ]] && rm -f "$pidfile"' EXIT
   while true; do
     detach "$SELF" events   # no-op if it's already running
+    [[ ${TINYARMS_SUBAGENTS:-} == 1 ]] && detach "$SELF" subagents
     cmd_reconcile >/dev/null 2>&1 || true
     prune_dead_records 2>/dev/null || true
     cmd_snapshot >/dev/null 2>&1 || true
@@ -1182,6 +1186,158 @@ cmd_watch() {
     local r; for r in ${(f)"$(list_repos)"}; do cmd_spare "$r" 2>/dev/null || true; done
     sleep $REFRESH_SECONDS
   done
+}
+
+# ---- Subagents: each running Claude Code or fx subagent gets a pane in a
+# floating layer on the right of its workspace tab, showing its transcript as
+# it's written. The pane closes when the subagent finishes, and the layer with
+# its last pane.
+#
+#   Claude Code  ~/.claude/projects/<folder>/<session>/subagents/agent-<id>.jsonl,
+#                finished once agent-<id>.meta.json says so
+#   fx           ~/.fx/sessions/<id>/events.jsonl, for a session.json with
+#                subagent_child set; finished at its turn_completed event
+
+SUBAGENT_IDLE_MINUTES=15   # neither marks a crashed subagent finished
+
+# Transcripts of the subagents running in DIR: not finished, and written to recently.
+running_subagents() { # dir
+  local log claude=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/${1//[^A-Za-z0-9]/-}
+  for log in "$claude"/*/subagents/agent-*.jsonl(Nmm-$SUBAGENT_IDLE_MINUTES) \
+             "${FX_HOME:-$HOME/.fx}"/sessions/*/events.jsonl(Nmm-$SUBAGENT_IDLE_MINUTES); do
+    if [[ $log:t == events.jsonl ]]; then
+      jq -e --arg d "$1" '.subagent_child == true and .workspace_root == $d' "${log:h}/session.json" >/dev/null 2>&1 || continue
+    fi
+    subagent_over "$log" || print -r -- "$log"
+  done
+  return 0
+}
+
+subagent_over() { # transcript
+  if [[ $1:t == events.jsonl ]]; then
+    tail -n 1 "$1" 2>/dev/null | jq -e '.event.turn_completed' >/dev/null 2>&1 && return 0
+  else
+    jq -e '.finished == true' "${1%.jsonl}.meta.json" >/dev/null 2>&1 && return 0
+  fi
+  local -a mt; zstat -A mt +mtime -- "$1" 2>/dev/null || return 0
+  (( EPOCHSECONDS - mt[1] > SUBAGENT_IDLE_MINUTES * 60 ))
+}
+
+subagent_title() { # transcript
+  if [[ $1:t == events.jsonl ]]; then
+    jq -r 'select(.event.user) | .event.user.text | split("\n")[0] | .[0:60]' "$1" 2>/dev/null | head -n 1
+  else
+    jq -r '.description // "subagent"' "${1%.jsonl}.meta.json" 2>/dev/null
+  fi
+}
+
+# One line per transcript entry worth showing: the task, what the subagent
+# says, each tool it calls, and failed tool calls.
+JQ_SHORT='def short: tostring | split("\n")[0] | if length > 110 then .[0:109] + "…" else . end;
+def tool($name; $in): "\u001b[36m▸ \($name)\u001b[0m " +
+  ($in | .description // .command // .file_path // .path // .pattern // .url // .query // .prompt // "" | short);
+def task: "\u001b[2m" + (split("\n")[0:6] | join("\n")) + "\u001b[0m\n";
+def failed($what): "\u001b[31m  ✗ \($what | short)\u001b[0m";'
+JQ_FX="$JQ_SHORT"'
+fromjson? // empty | .event |
+if .user then .user.text | task
+elif .assistant then .assistant.text // "" | sub("\\s+$"; "") | select(length > 0)
+elif .tool_call then tool(.tool_call.tool_name; .tool_call.arguments_json | fromjson? // {})
+elif .tool_result then select(.tool_result.status == "failure") | failed("\(.tool_result.tool_name) failed")
+else empty end'
+JQ_CLAUDE="$JQ_SHORT"'
+fromjson? // empty |
+if .type == "assistant" then
+  .message.content[]? |
+  if .type == "text" then .text | sub("\\s+$"; "") | select(length > 0)
+  elif .type == "tool_use" then tool(.name; .input)
+  else empty end
+elif .type == "user" and (.message.content | type) == "string" then   # not the reminders Claude injects
+  .message.content | gsub("(?s)<system-reminder>.*?</system-reminder>\\s*"; "") | select(length > 0) | task
+elif .type == "user" then
+  .message.content[]? | select(.type == "tool_result" and .is_error == true) |
+  failed(.content | if type == "array" then map(.text? // "") | join(" ") else . end)
+else empty end'
+
+# The pane's program: print the transcript as it grows, then exit (closing
+# the pane) a few seconds after the subagent finishes.
+cmd_subagent_view() { # transcript
+  local log=$1 n=0 total render=$JQ_CLAUDE
+  [[ $log:t == events.jsonl ]] && render=$JQ_FX
+  print -P -- "%B${$(subagent_title "$log")//\%/%%}%b"
+  while true; do
+    # Whole lines only: wc counts newlines, so a line still being written waits.
+    total=$(wc -l < "$log" 2>/dev/null || print 0)
+    if (( total > n )); then
+      sed -n "$(( n + 1 )),${total}p" "$log" | jq -rR "$render" 2>/dev/null || true
+      n=$total
+    fi
+    subagent_over "$log" && break
+    sleep 1
+  done
+  print -P -- "\n%F{green}✓ done%f"
+  sleep 3
+}
+
+# Add a pane for a subagent to its tab's subagent layer, creating the layer if
+# there is none and bringing it back if it's minimized. Focus stays put.
+show_subagent() { # session window transcript
+  local sid=$1 wid=$2 log=$3 lf=$STATE_DIR/subagents/${2#window:}.layer layer= view found
+  local title; title=$(subagent_title "$log")
+  local block; block=$(jq -nc --arg label "◇ $title" --arg self "$SELF" --arg log "$log" \
+    '{block: {flavor: "com.superlogical.terminal.shell", label: $label, options: {command: [$self, "subagent-view", $log]}}}')
+  [[ -f $lf ]] && layer=$(<$lf)
+  view=$(rex api call -s "$sid" session.view '{}') || return 1
+  found=$(jq -r --arg w "$wid" --arg l "$layer" '.windows[] | select(.window_id == $w) | .layers[] |
+    select(.layer_id == $l) | "\(.blocks[-1].block_id) \(.state // "normal")"' <<<"$view")
+  if [[ -n $found ]]; then
+    rex api call -s "$sid" session.new_split "$(jq -nc --arg a "${found% *}" --argjson l "$block" \
+      '{anchor_id: $a, direction: "vertical", side: "after", layout: $l}')" >/dev/null || return 1
+    if [[ ${found#* } == minimized ]]; then
+      rex api call -s "$sid" session.set_layer_state "$(jq -nc --arg l "$layer" '{layer_id: $l, state: "normal"}')" >/dev/null || true
+    fi
+    return 0
+  fi
+  jq -e --arg w "$wid" '.windows[] | select(.window_id == $w)' <<<"$view" >/dev/null || return 1
+  layer=$(rex api call -s "$sid" session.new_layer "$(jq -nc --arg w "$wid" --argjson l "$block" \
+    '{window_id: $w, bounds: [0.6, 0.03, 0.39, 0.94], layout: $l}')" | jq -r .layer_id) || return 1
+  print -r -- "$layer" > "$lf"
+}
+
+# Give each newly running subagent a pane. A subagent gets one pane only, so
+# one you close stays closed. Panes are keyed by transcript path.
+subagents_once() {
+  local dir=$STATE_DIR/subagents; mkdir -p "$dir"
+  local -a files=( ${(f)"$(state_all)"} ) live=()
+  (( ${#files} )) || return 0
+  local f sid wid path_ log shown
+  while IFS=$'\t' read -r sid wid path_; do
+    live+=( ${wid#window:} )
+    local -a logs=( ${(f)"$(running_subagents "$path_")"} )
+    (( ${#logs} )) || continue
+    shown=$dir/${wid#window:}; : >> "$shown"
+    for log in $logs; do
+      grep -qxF -- "$log" "$shown" && continue
+      show_subagent "$sid" "$wid" "$log" && print -r -- "$log" >> "$shown"
+    done
+  done < <(jq -r 'select(.status == "active" and .window_id != null) | [.session_id, .window_id, .path] | @tsv' $files)
+  for f in "$dir"/*(N); do (( ${live[(Ie)${${f:t}%.layer}]} )) || rm -f -- "$f"; done
+}
+
+cmd_subagents() { # [--once]
+  [[ ${1:-} == --once ]] && { subagents_once; return }
+  only_one subagents || return 0
+  print -- $$ > "$STATE_DIR/subagents.pid"
+  while true; do
+    subagents_once 2>/dev/null || true
+    sleep ${TINYARMS_SUBAGENT_SECONDS:-2}
+  done
+}
+
+stop_subagents() {
+  local f=$STATE_DIR/subagents.pid
+  [[ -f $f && $(ps -o command= -p "$(<$f)" 2>/dev/null) == *"tinyarms subagents" ]] && kill "$(<$f)" 2>/dev/null
+  return 0
 }
 
 ui_done() { [[ -z ${WS_RESULT:-} || -f $WS_RESULT ]] || print "{}" > "$WS_RESULT" }
@@ -1396,7 +1552,7 @@ cmd_revive_ui() {
 
 main() {
   local cmd=${1:-help}; shift || true
-  case $cmd in watch|events|reconcile|snapshot|refresh|spare|start|revive-prompt) REX_FLAGS=( --autostart=false ) ;; esac
+  case $cmd in watch|events|reconcile|snapshot|refresh|spare|start|revive-prompt|subagents|subagent-view) REX_FLAGS=( --autostart=false ) ;; esac
   case $cmd in new|archive|restore|ui|list|ls|forget) migrate 2>/dev/null || true; prune_dead_records ;; esac
   case $cmd in
     new) cmd_new "$@" ;;
@@ -1412,11 +1568,13 @@ main() {
     events) cmd_events ;;
     watch) cmd_watch ;;
     start) cmd_start ;;
+    subagents) cmd_subagents "$@" ;;
+    subagent-view) cmd_subagent_view "$@" ;;
     snapshot) cmd_snapshot ;;
     revive) cmd_revive "$@" ;;
     revive-prompt) cmd_revive_prompt ;;
     ui) cmd_ui "$@" ;;
-    help|-h|--help) sed -n '2,19p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+    help|-h|--help) sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command '$cmd' (see tinyarms help)" ;;
   esac
 }

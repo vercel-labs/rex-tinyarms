@@ -810,6 +810,58 @@ check "a plain shell refuses a prompt"      eval '[[ $OUT == *"no agent to send 
 pkill -f "$T/argbin/agent" 2>/dev/null
 $W archive prompted --yes >/dev/null 2>&1
 
+# 35. Subagents: each running Claude Code or fx subagent gets a pane in a
+# floating layer in its workspace tab; panes close as subagents finish. Fake
+# folders stand in for ~/.claude and ~/.fx.
+$W new ${KP}alpha helpers >/dev/null 2>&1
+HS=$(st ${KP}alpha--helpers session_id) HW=$(st ${KP}alpha--helpers window_id)
+HB=$(rex window ls -s $HS --json | jq -r --arg w $HW '.windows[] | select(.window_id==$w) | .focused_block_id')
+SUBS=$T/claude/projects/${$(st ${KP}alpha--helpers path)//[^A-Za-z0-9]/-}/conv1/subagents
+mkdir -p $SUBS
+subagent() { # id description
+  print -r -- '{"description":"'$2'","finished":null}' > $SUBS/agent-$1.meta.json
+  print -l -r -- '{"type":"user","message":{"role":"user","content":"Review the change"}}' \
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git diff","description":"Show the diff"}}]}}' > $SUBS/agent-$1.jsonl
+}
+finish() { jq '.finished = true' $SUBS/agent-$1.meta.json > $T/m.json && mv $T/m.json $SUBS/agent-$1.meta.json }
+subs_once() { CLAUDE_CONFIG_DIR=$T/claude FX_HOME=$T/fx $W subagents --once }
+sub_layer() { rex api call -s $HS session.view | jq -c --arg w $HW '[.windows[] | select(.window_id == $w) | .layers[] | select(.kind == "floating")]' }
+sub_labels() { sub_layer | jq -r '[.[].blocks[].label] | join(",")' }
+subagent s1 "Review"; subs_once
+check "a running subagent gets a pane"      test "$(sub_labels)" = "◇ Review"
+check "the agent's pane keeps focus"         test "$(rex window ls -s $HS --json | jq -r --arg w $HW '.windows[] | select(.window_id==$w) | .focused_block_id')" = $HB
+SB=$(sub_layer | jq -r '.[0].blocks[0].block_id'); sleep 1.5
+check "it shows the tool calls"              eval 'screen_of $HS $SB | grep -F "▸ Bash Show the diff" >/dev/null'
+subagent s2 "Docs"; subs_once; subs_once
+check "a second one stacks in the same layer" test "$(sub_labels)" = "◇ Review,◇ Docs"
+rex api call -s $HS session.set_layer_state "$(sub_layer | jq -c '{layer_id: .[0].layer_id, state: "minimized"}')" >/dev/null
+subagent s3 "Tests"; subs_once
+check "a new one brings a minimized layer back" test "$(sub_layer | jq -r '.[0].state // "normal"')" = normal
+finish s1
+check "a finished subagent's pane closes"    wait_gone eval '[[ $(sub_labels) == *Review* ]]'
+touch -t 202601010000 $SUBS/agent-s2.jsonl
+check "so does one that went quiet"          wait_gone eval '[[ $(sub_labels) == *Docs* ]]'
+finish s3
+check "the layer closes with its last pane"  wait_gone eval '[[ $(sub_layer) != "[]" ]]'
+subagent s4 "Old"; touch -t 202601010000 $SUBS/agent-s4.jsonl; subs_once
+check "a quiet unfinished one gets no pane"  test "$(sub_layer)" = "[]"
+fx_session() { # id workspace_root child
+  mkdir -p $T/fx/sessions/$1
+  jq -nc --arg d "$2" --argjson c $3 '{id: "x", workspace_root: $d, subagent_child: $c}' > $T/fx/sessions/$1/session.json
+  print -l -r -- '{"event":{"user":{"text":"Audit the docs\nin detail"}}}' \
+    '{"event":{"tool_call":{"tool_name":"read_file","arguments_json":"{\"path\":\"README.md\"}"}}}' > $T/fx/sessions/$1/events.jsonl
+}
+fx_session fx1 "$(st ${KP}alpha--helpers path)" true
+fx_session fx2 "$(st ${KP}alpha--helpers path)" false
+fx_session fx3 /somewhere/else true
+subs_once
+check "an fx subagent gets a pane"          test "$(sub_labels)" = "◇ Audit the docs"
+FB=$(sub_layer | jq -r '.[0].blocks[0].block_id'); sleep 1.5
+check "it shows fx's tool calls"            eval 'screen_of $HS $FB | grep -F "▸ read_file README.md" >/dev/null'
+print -r -- '{"event":{"turn_completed":{}}}' >> $T/fx/sessions/fx1/events.jsonl
+check "it closes at fx's turn_completed"    wait_gone eval '[[ $(sub_layer) != "[]" ]]'
+$W archive helpers --yes >/dev/null 2>&1
+
 # Never a real agent: real ones call a model and cost tokens. A test pointing
 # at an agents file it didn't write gets tinyarms' defaults, which start the
 # real claude, codex, pi and fx, so every agents file must start stand-ins only.

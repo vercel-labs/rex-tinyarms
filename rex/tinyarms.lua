@@ -24,6 +24,8 @@
 --                bindings for those keys)
 --   stale_days   days without activity before a tab's label ends in 🕒
 --                (default 3)
+--   subagents    true to show each running Claude Code or fx subagent in a
+--                floating layer on the right of its workspace tab (default false)
 --   background   false to skip the background process that keeps tab labels,
 --                closed tabs and the list of running agents up to date
 --                (default true)
@@ -45,7 +47,8 @@ local function setup(opts)
   local bin = opts.bin or (home .. "/.local/bin/tinyarms")
   local ws_home = opts.home or os.getenv("TINYARMS_HOME") or (home .. "/rex-workspaces")
   local env = { TINYARMS_HOME = ws_home, TINYARMS_REX = opts.rex,
-                TINYARMS_STALE_DAYS = opts.stale_days and tostring(opts.stale_days) }
+                TINYARMS_STALE_DAYS = opts.stale_days and tostring(opts.stale_days),
+                TINYARMS_SUBAGENTS = opts.subagents and "1" or nil }
   local last_tab = ws_home .. "/.tinyarms/last-tab.json"
 
   -- The directory of the focused pane, so New Workspace can offer its repo first.

@@ -109,6 +109,9 @@ $old_guard
   -- Days without activity (agent, commits, file changes) before a tab's label ends in 🕒.
   -- stale_days = 3,
 
+  -- Show each running Claude Code or fx subagent in a floating layer on the right of its workspace tab.
+  -- subagents = true,
+
   -- Turn off PR labels, closed-tab handling and saving running agents.
   -- background = false,
 }
@@ -145,7 +148,7 @@ rex config check "$INIT" >/dev/null || fail "rex config check failed for $INIT; 
 # Stop the background processes, so the reload below starts them on this
 # code. Only after the check: a broken config must not leave them stopped.
 state=${TINYARMS_HOME:-$HOME/rex-workspaces}/.tinyarms
-for p in watch events; do   # not a revive prompt: it may be waiting on you
+for p in watch events subagents; do   # not a revive prompt: it may be waiting on you
   [[ -f $state/$p.pid ]] || continue
   pid=$(<$state/$p.pid) what="tinyarms $p"
   [[ $p == events ]] && what="do $state/events.lua"
