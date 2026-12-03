@@ -7,6 +7,7 @@
 
 emulate -L zsh
 setopt no_unset pipe_fail
+zmodload zsh/datetime   # EPOCHSECONDS
 
 W=${0:A:h:h}/bin/tinyarms
 T=$(mktemp -d /tmp/tinyarms-e2e.XXXX); T=${T:A}   # resolved, as tinyarms sees repo paths
@@ -793,17 +794,25 @@ check "an agent working clears it"          test "$(window_label $SLS $SLW)" = "
 check "and its time is kept"                test -n "$(st ${KP}alpha--sleepy last_active)"
 # A finished turn counts too (a short one can fall between two checks); a
 # resumed agent's idle doesn't.
-osc() { rex send -s $SLS -b $SLB -- "printf '\\033]7501;state=$1:app=test\\033\\\\'"$'\r'; sleep 1 }
+osc() { # state: report it from the pane, retyped until Rex has it
+  local i; for i in {1..5}; do
+    rex send -s $SLS -b $SLB -- "printf '\\033]7501;state=${1}:app=test\\033\\\\'"$'\r'; sleep 1
+    [[ $(rex block call -s $SLS -b $SLB program_status '{}' | jq -r '.records[0].state') == $1 ]] && return 0
+  done; return 1
+}
 backdate() { jq '.last_active = null' $T/ws/.tinyarms/${KP}alpha--sleepy.json > $T/sl.json && mv $T/sl.json $T/ws/.tinyarms/${KP}alpha--sleepy.json; }
 rex send -s $SLS -b $SLB -- "clear"$'\r'; sleep 0.5
 osc idle; backdate; $W refresh
 check "an idle agent leaves the clock"      test "$(window_label $SLS $SLW)" = "⎇ sleepy 🕒"
 # Claude writing to its session transcript counts, for when it doesn't report to Rex.
-CT=$T/claude-activity/projects/${SL//[^A-Za-z0-9]/-}; mkdir -p $CT; print '{}' > $CT/conv.jsonl
+CT=$T/claude-activity/projects/${SL//[^A-Za-z0-9]/-}; mkdir -p $CT
+print -l -r -- '{"type":"assistant","timestamp":"2026-01-01T00:00:00.000Z","message":{"content":[]}}' '{"type":"cost-state"}' '{"type":"tools-used"}' > $CT/conv.jsonl
 CLAUDE_CONFIG_DIR=$T/claude-activity $W refresh
-check "a Claude transcript write clears it" test "$(window_label $SLS $SLW)" = "⎇ sleepy"
-touch -t 202601010000 $CT/conv.jsonl; backdate; CLAUDE_CONFIG_DIR=$T/claude-activity $W refresh
-check "an old transcript doesn't"           test "$(window_label $SLS $SLW)" = "⎇ sleepy 🕒"
+check "Claude opening a session doesn't clear it" test "$(window_label $SLS $SLW)" = "⎇ sleepy 🕒"
+print -r -- '{"type":"user","timestamp":"'$(date -u +%FT%T.000Z)'","message":{"content":"hi"}}' >> $CT/conv.jsonl
+CLAUDE_CONFIG_DIR=$T/claude-activity $W refresh
+check "a new Claude message clears it"      test "$(window_label $SLS $SLW)" = "⎇ sleepy"
+rm $CT/conv.jsonl; backdate; $W refresh
 osc done; $W refresh
 check "a finished turn clears it"           test "$(window_label $SLS $SLW)" = "⎇ sleepy"
 $W archive sleepy --yes >/dev/null 2>&1
@@ -826,69 +835,98 @@ pkill -f "$T/argbin/agent" 2>/dev/null
 $W archive prompted --yes >/dev/null 2>&1
 
 # 35. Subagents: each running Claude Code or fx subagent gets its own
-# minimized floating pane in its workspace tab; panes close as subagents finish. Fake
-# folders stand in for ~/.claude and ~/.fx.
+# minimized floating pane in its workspace tab; it closes when the subagent
+# ends, and a resumed subagent gets a new one. Fake folders, shaped like the
+# real ones, stand in for ~/.claude and ~/.fx. The subagents process runs as
+# it does for real, so what it remembers between passes is tested too.
 $W new ${KP}alpha helpers >/dev/null 2>&1
-HS=$(st ${KP}alpha--helpers session_id) HW=$(st ${KP}alpha--helpers window_id)
+HS=$(st ${KP}alpha--helpers session_id) HW=$(st ${KP}alpha--helpers window_id) HP=$(st ${KP}alpha--helpers path)
 HB=$(rex window ls -s $HS --json | jq -r --arg w $HW '.windows[] | select(.window_id==$w) | .focused_block_id')
-SUBS=$T/claude/projects/${$(st ${KP}alpha--helpers path)//[^A-Za-z0-9]/-}/conv1/subagents
-mkdir -p $SUBS
-subagent() { # id description
-  print -r -- '{"description":"'$2'","finished":null}' > $SUBS/agent-$1.meta.json
-  print -l -r -- '{"type":"user","message":{"role":"user","content":"Review the change"}}' \
-    '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git diff","description":"Show the diff"}}]}}' > $SUBS/agent-$1.jsonl
-}
-# The parent session's transcript tells Claude a subagent's news, the same
-# way whether it finished or is only waiting on its own background work.
-notify() { # id summary
-  jq '.finished = true' $SUBS/agent-$1.meta.json > $T/m.json && mv $T/m.json $SUBS/agent-$1.meta.json
-  jq -nc --arg p "<task-notification><task-id>$1</task-id><status>completed</status><summary>Agent \"x\" $2</summary></task-notification>" \
-    '{type: "attachment", attachment: {type: "queued_command", prompt: $p}}' >> ${SUBS:h}.jsonl
-}
-finish() { notify $1 finished }
-pause() { notify $1 "is waiting on its own background work" }
+SUBS=$T/claude/projects/${HP//[^A-Za-z0-9]/-}/conv1/subagents
+mkdir -p $SUBS; : >> ${SUBS:h}.jsonl
 # The parent Claude session: a live process listed in sessions/<pid>.json.
-sleep 600 & PARENT=$!
+sleep 900 & PARENT=$!
 mkdir -p $T/claude/sessions; print -r -- '{"pid":'$PARENT',"sessionId":"conv1"}' > $T/claude/sessions/$PARENT.json
-subs_once() { CLAUDE_CONFIG_DIR=$T/claude FX_HOME=$T/fx $W subagents --once }
+iso() { date -u -r $1 +%FT%T.000Z }
+subagent() { # id description [shape]
+  print -r -- '{"agentType":"general-purpose","description":"'$2'","requestShape":"'${3:-background}'"}' > $SUBS/agent-$1.meta.json
+  print -l -r -- '{"type":"user","message":{"role":"user","content":"Review the change"}}' \
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git diff","description":"Show the diff"}}]}}' \
+    '{"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n</task-notification>"}}' > $SUBS/agent-$1.jsonl
+  touch -t $(date -r $(( EPOCHSECONDS - 120 )) +%Y%m%d%H%M.%S) $SUBS/agent-$1.jsonl   # written two minutes ago
+}
+# The parent's news, as Claude writes it: the same "completed" whether the
+# subagent finished or is only waiting on its own background work.
+notify() { # id summary [line-kind]
+  local p="<task-notification><task-id>$1</task-id><status>completed</status><summary>Agent \"x\" $2</summary></task-notification>"
+  case ${3:-attachment} in
+    attachment) jq -nc --arg p "$p" --arg t "$(iso $EPOCHSECONDS)" '{type: "attachment", timestamp: $t, attachment: {type: "queued_command", prompt: $p}}' ;;
+    queue) jq -nc --arg p "$p" --arg t "$(iso $EPOCHSECONDS)" '{type: "queue-operation", operation: "enqueue", timestamp: $t, content: $p}' ;;
+  esac >> ${SUBS:h}.jsonl
+}
+finish() { notify $1 finished ${2:-} }
+pause() { notify $1 "is waiting on its own background work" }
+SUBS_ENV=( CLAUDE_CONFIG_DIR=$T/claude FX_HOME=$T/fx TINYARMS_SUBAGENT_SECONDS=1 )
+env $SUBS_ENV $W subagents & SUBPROC=$!
 sub_layer() { rex api call -s $HS session.view | jq -c --arg w $HW '[.windows[] | select(.window_id == $w) | .layers[] | select(.kind == "floating")]' }
-sub_labels() { sub_layer | jq -r '[.[].blocks[].label] | join(",")' }
-subagent s1 "Review"; subs_once
-check "a running subagent gets a pane"      test "$(sub_labels)" = "◇ Review"
+sub_labels() { sub_layer | jq -r '[.[].blocks[].label] | sort | join(",")' }
+wait_labels() { local i; for i in {1..40}; do [[ $(sub_labels) == $1 ]] && return 0; sleep 0.25; done; return 1 }
+subagent s1 "Review"
+check "a running subagent gets a pane"       wait_labels "◇ Review"
 check "it starts minimized"                  test "$(sub_layer | jq -r '.[0].state')" = minimized
 check "the agent's pane keeps focus"         test "$(rex window ls -s $HS --json | jq -r --arg w $HW '.windows[] | select(.window_id==$w) | .focused_block_id')" = $HB
 SB=$(sub_layer | jq -r '.[0].blocks[0].block_id'); sleep 1.5
 check "it shows the tool calls"              eval 'screen_of $HS $SB | grep -F "▸ Bash Show the diff" >/dev/null'
-subagent s2 "Docs"; subs_once; subs_once
-check "a second one gets its own pane, once" test "$(sub_layer | jq -r '[.[] | .blocks[0].label] | join(",")')" = "◇ Review,◇ Docs"
-subagent s3 "Tests"; subs_once
-pause s1; subs_once; sleep 2
-check "one waiting on its own work stays"    eval '[[ $(sub_labels) == *Review* ]]'
-finish s1; subs_once
-check "a finished subagent's pane closes"    wait_gone eval '[[ $(sub_labels) == *Review* ]]'
-finish s2; pause s2; subs_once; sleep 2
-check "the latest news counts"              eval '[[ $(sub_labels) == *Docs* ]]'
-kill $PARENT; subs_once
-check "panes close when Claude exits"        wait_gone eval '[[ $(sub_layer) != "[]" ]]'
-subagent s4 "Orphan"; subs_once
-check "an orphaned one gets no pane"         test "$(sub_layer)" = "[]"
-fx_session() { # id workspace role: an fx 0.0.18 session log, with parent fxp
-  mkdir -p $T/fx/sessions/v2/$1 $T/fx/sessions/v2/fxp; : >> $T/fx/sessions/v2/fxp/log.jsonl
+check "but not Claude's task notices"        eval '! screen_of $HS $SB | grep -F "task-notification" >/dev/null'
+subagent s2 "Docs"
+check "a second one gets its own pane"       wait_labels "◇ Docs,◇ Review"
+pause s1; sleep 2
+check "one waiting on its own work stays"    test "$(sub_labels)" = "◇ Docs,◇ Review"
+print -r -- '{"type":"attachment","attachment":{"type":"task_status","taskId":"s1","status":"completed"}}' >> ${SUBS:h}.jsonl; sleep 2
+check "a task_status record doesn't end it"  test "$(sub_labels)" = "◇ Docs,◇ Review"
+finish s1
+check "a finished subagent's pane closes"    wait_labels "◇ Docs"
+sleep 6   # writes within 5 s of the finish notice are its last ones, not a resume
+print -r -- '{"type":"user","message":{"role":"user","content":"One more thing"}}' >> $SUBS/agent-s1.jsonl
+check "a resumed one gets a new pane"        wait_labels "◇ Docs,◇ Review"
+finish s1 queue
+check "news in a queue record counts too"    wait_labels "◇ Docs"
+rex block close -s $HS $(sub_layer | jq -r '.[0].blocks[0].block_id') >/dev/null 2>&1
+check "a pane you close stays closed"        eval 'wait_labels "" && sleep 2 && [[ $(sub_labels) == "" ]]'
+subagent s3 "Tests" foreground
+check "a foreground one gets a pane"         wait_labels "◇ Tests"
+jq -c '.finished = true' $SUBS/agent-s3.meta.json > $T/m.json && mv $T/m.json $SUBS/agent-s3.meta.json
+check "and closes once it says finished"     wait_labels ""
+subagent s4 "Lint"
+check "another one opens"                    wait_labels "◇ Lint"
+kill $PARENT
+check "panes close when Claude exits"        wait_labels ""
+subagent s5 "Orphan"; sleep 2
+check "an orphaned one gets no pane"         test "$(sub_labels)" = ""
+fx_session() { # id workspace role: an fx 0.0.18 session log
+  mkdir -p $T/fx/sessions/v2/$1
   print -l -r -- "$(jq -nc --arg d "$2" --arg r $3 '{kind: "session_created", workspace: $d, role: $r, parent: "fxp"}')" \
-    '{"kind":"set","key":"title","value":"Docs audit"}' \
+    '{"kind":"set","key":"title","value":"Docs audit"}' '{"kind":"turn_started","turn":1}' \
     '{"kind":"item","type":"user","data":{"text":"Audit the docs\nin detail"}}' \
     '{"kind":"item","type":"tool_running","data":{"tool_name":"read_file","arguments_json":"{\"path\":\"README.md\"}"}}' > $T/fx/sessions/v2/$1/log.jsonl
 }
-fx_session fx1 "$(st ${KP}alpha--helpers path)" child
-fx_session fx2 "$(st ${KP}alpha--helpers path)" root
+mkdir -p $T/fx/sessions/v2/bad; print 'not json' > $T/fx/sessions/v2/bad/log.jsonl   # a corrupt log blocks nothing
+fx_session fx1 $HP child
+fx_session fx2 $HP root
 fx_session fx3 /somewhere/else child
-subs_once
-check "an fx subagent gets a pane"          test "$(sub_labels)" = "◇ Docs audit"
+check "an fx subagent gets a pane"          wait_labels "◇ Docs audit"
 FB=$(sub_layer | jq -r '.[0].blocks[0].block_id'); sleep 1.5
 check "it shows fx's tool calls"            eval 'screen_of $HS $FB | grep -F "▸ read_file README.md" >/dev/null'
-print -r -- '{"kind":"child_finished","child":"fx1"}' >> $T/fx/sessions/v2/fxp/log.jsonl; subs_once
-check "it closes when its parent says it finished" wait_gone eval '[[ $(sub_layer) != "[]" ]]'
-check "and leaves no stray files"           test -z "$(print -l $T/ws/*/*$'\t'*(N))"
+print -r -- '{"kind":"turn_committed","turn":1}' >> $T/fx/sessions/v2/fx1/log.jsonl
+check "it closes when its turn is done"     wait_labels ""
+print -r -- '{"kind":"turn_started","turn":2}' >> $T/fx/sessions/v2/fx1/log.jsonl
+check "a new turn opens a new pane"         wait_labels "◇ Docs audit"
+print -r -- '{"kind":"closed"}' >> $T/fx/sessions/v2/fx1/log.jsonl
+check "and it closes when fx closes it"     wait_labels ""
+print -r -- "$SUBPROC" > $T/ws/.tinyarms/subagents.pid   # as cmd_subagents records it
+TINYARMS_SUBAGENTS= $W start >/dev/null 2>&1
+check "turning it off stops the process"    wait_gone kill -0 $SUBPROC
+sleep 1; kill $(<$T/ws/.tinyarms/watch.pid) 2>/dev/null   # start also started a watcher
 $W archive helpers --yes >/dev/null 2>&1
 
 # Never a real agent: real ones call a model and cost tokens. A test pointing
