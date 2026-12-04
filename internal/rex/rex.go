@@ -195,12 +195,14 @@ func Listed(sessions []Session, sid string) bool {
 // Windows is `rex window ls` for a session. ok is false if rex failed or
 // the answer has no list of windows.
 func (r *Rex) Windows(sid string) ([]Window, bool) {
-	if r.sock != nil {
-		v, ok := r.SessionView(sid)
-		return v.Windows, ok
-	}
 	var v struct{ Windows *[]Window }
-	if !r.call(&v, false, "window", "ls", "-s", sid, "--json") || v.Windows == nil {
+	var ok bool
+	if r.sock != nil {
+		ok = r.api("session.view", map[string]string{"session_id": sid}, &v)
+	} else {
+		ok = r.call(&v, false, "window", "ls", "-s", sid, "--json")
+	}
+	if !ok || v.Windows == nil {
 		return nil, false
 	}
 	return *v.Windows, true
