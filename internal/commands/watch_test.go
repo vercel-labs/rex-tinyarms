@@ -158,6 +158,23 @@ func TestDroppedEventReadsAgain(t *testing.T) {
 	}
 }
 
+// Renaming a tab keeps the PR badge the last round found, though the new
+// name has none.
+func TestRenameKeepsTheBadge(t *testing.T) {
+	s := &standIn{answers: map[string]string{
+		view("s1"): `{"revision":4,"session_id":"s1","windows":[{"window_id":"w1","label":"mine","layers":[]}]}`,
+		"window rename -s s1 w1 ⎇ mine · PR#7 open 🕒": "",
+	}}
+	a := testApp(t, s)
+	r := sleepy(t, a)
+	w := a.newWatcher()
+	w.badges[r.Str("path")] = badge{text: "PR#7 open"}
+	w.handle(rex.Event{Type: "window_label_changed", Session: "s1", Window: "w1"})
+	if got := renamedTo(s); len(got) != 1 || got[0] != "⎇ mine · PR#7 open 🕒" {
+		t.Errorf("renames %q", got)
+	}
+}
+
 // A close event only starts a reconcile, which asks Rex: a tab Rex still
 // shows is never treated as gone, whatever the event said.
 func TestCloseEventAsksRex(t *testing.T) {

@@ -460,8 +460,9 @@ func (w *watcher) labelRepoSessions(sessions []rex.Session) {
 
 // relabel gives a workspace's tab the label it should have: "⎇ name", its
 // PR badge, and a clock if it's stale. With slow, its PR badge and slow
-// activity are looked up first; otherwise the tab keeps the badge it shows,
-// since only the slow round looks badges up.
+// activity are looked up first; otherwise the badge is the one the last
+// round found, or the one the tab shows, since only the slow round looks
+// badges up.
 // A tab renamed in Rex keeps its new name as the workspace's display name;
 // tinyarms only adds the mark and the PR state around it. renamed is true
 // if the tab was relabeled.
@@ -490,8 +491,8 @@ func (w *watcher) relabel(r *records.Record, slow bool) (renamed bool) {
 			w.logf("%s: can't keep the tab's new name: %v", r.Str("name"), err)
 		}
 	}
-	if slow {
-		badge = w.badges[dir].text // otherwise the tab keeps the badge it shows
+	if b, seen := w.badges[dir]; seen {
+		badge = b.text // else the tab keeps the badge it shows, if any
 	}
 	want := tabMark + " " + display
 	if badge != "" {
