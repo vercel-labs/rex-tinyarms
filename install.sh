@@ -37,7 +37,7 @@ say() { print -- "$*" }
 # ---- checks
 [[ $(uname) == Darwin ]] || fail "tinyarms supports macOS only for now"
 missing=()
-for c in rex git fzf lsof; do command -v $c >/dev/null || missing+=$c; done
+for c in rex git lsof; do command -v $c >/dev/null || missing+=$c; done
 (( ${#missing} )) && fail "missing required commands: ${missing[*]}"
 [[ -x $TINYARMS ]] || fail "${TINYARMS#$REPO/} is missing; run ./build.sh first (it needs Go)"
 command -v gh >/dev/null || say "note: gh isn't installed, so tabs won't show PR state (brew install gh)"
