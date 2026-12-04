@@ -90,6 +90,11 @@ func (a *App) Watch() Status {
 	if !ok {
 		a.logf("can't follow file changes in %s; changed files won't count as activity", a.ws)
 	}
+	if !a.rex.OverSocket() {
+		// $TINYARMS_REX stands in for Rex: no events to follow, and the
+		// real server is never dialed. Rounds and file changes go on.
+		w.follow(nil, files)
+	}
 	base, last := a.rex, rex.Answered
 	invalid := func(typ string) { a.logf("skipping malformed %s events from Rex", typ) }
 	for {
@@ -108,7 +113,7 @@ func (a *App) Watch() Status {
 			continue
 		}
 		w.rex = base.Over(c)
-		w.follow(c, files)
+		w.follow(c.Events, files)
 		c.Close()
 		w.wait(files, 5*time.Second) // a server that drops each connection isn't redialed in a loop
 	}
@@ -127,9 +132,10 @@ func (w *watcher) wait(files <-chan []string, d time.Duration) {
 	}
 }
 
-// follow handles c's events until the connection ends. Everything Rex said
-// before is read again: the server may have restarted meanwhile.
-func (w *watcher) follow(c *rex.Conn, files <-chan []string) {
+// follow handles events until they end, which a nil channel never does.
+// Everything Rex said before is read again: the server may have restarted
+// meanwhile.
+func (w *watcher) follow(events <-chan rex.Event, files <-chan []string) {
 	w.views = map[string]rex.View{}
 	w.resync()
 	w.round()
@@ -137,7 +143,7 @@ func (w *watcher) follow(c *rex.Conn, files <-chan []string) {
 	defer tick.Stop()
 	for {
 		select {
-		case e, ok := <-c.Events:
+		case e, ok := <-events:
 			if !ok {
 				return
 			}

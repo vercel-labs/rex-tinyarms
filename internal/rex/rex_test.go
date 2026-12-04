@@ -305,3 +305,27 @@ func TestEvents(t *testing.T) {
 		t.Errorf("null: %v", got)
 	}
 }
+
+// Where $TINYARMS_REX stands in for Rex, a background process never
+// dials the server: what would answer there sees no connection.
+func TestStandInNeverDials(t *testing.T) {
+	s := newStandIn(t)
+	t.Setenv("TINYARMS_REX", "/usr/bin/false")
+	r := New(true)
+	if r.OverSocket() {
+		t.Fatal("a background Rex with a stand-in talks over the socket")
+	}
+	if _, ok := r.Sessions(); ok {
+		t.Error("the failing stand-in answered")
+	}
+	s.mu.Lock()
+	n := len(s.conns)
+	s.mu.Unlock()
+	if n != 0 {
+		t.Errorf("the server saw %d connections", n)
+	}
+	t.Setenv("TINYARMS_REX", "")
+	if !New(true).OverSocket() || New(false).OverSocket() {
+		t.Error("without a stand-in, only a background Rex talks over the socket")
+	}
+}

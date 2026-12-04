@@ -55,6 +55,10 @@ func New(background bool) *Rex {
 	return r
 }
 
+// OverSocket is true if this Rex talks to the server over its socket: in
+// a background process, unless $TINYARMS_REX stands in for Rex.
+func (r *Rex) OverSocket() bool { return r.sock != nil }
+
 // Over is this Rex talking over c alone: once c ends, every call fails.
 func (r *Rex) Over(c *Conn) *Rex {
 	return &Rex{Run: r.Run, sock: &socket{conn: c, fixed: true}}
