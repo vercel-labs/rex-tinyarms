@@ -28,9 +28,9 @@ func standIn(t *testing.T, words ...string) (int, <-chan struct{}) {
 	return cmd.Process.Pid, exited
 }
 
-// install.sh stops the process in a pid file of the rex-ws state folder only
-// when that pid runs the job the file is for.
-func TestInstallStopsOnlyRexWSJobs(t *testing.T) {
+// install.sh stops the process in a pid file of the rex-ws or tinyarms state
+// folder only when that pid runs the job the file is for.
+func TestInstallStopsOnlyItsJobs(t *testing.T) {
 	dir := t.TempDir()
 	script, err := os.ReadFile("../install.sh")
 	if err != nil {
@@ -38,13 +38,15 @@ func TestInstallStopsOnlyRexWSJobs(t *testing.T) {
 	}
 	otherPID, otherExited := standIn(t, "some", "other", "program")
 	eventsPID, eventsExited := standIn(t, "rex-ws", "events")
+	watchPID, watchExited := standIn(t, "tinyarms", "watch")
 	files := map[string]string{
 		// A copy of the repo, with stand-ins for tinyarms and rex.
-		"repo/install.sh":       string(script),
-		"repo/dist/tinyarms":    "#!/bin/sh\n",
-		"stubs/rex":             "#!/bin/sh\n",
-		"ws/.rex-ws/watch.pid":  fmt.Sprintln(otherPID),
-		"ws/.rex-ws/events.pid": fmt.Sprintln(eventsPID),
+		"repo/install.sh":        string(script),
+		"repo/dist/tinyarms":     "#!/bin/sh\n",
+		"stubs/rex":              "#!/bin/sh\n",
+		"ws/.rex-ws/watch.pid":   fmt.Sprintln(otherPID),
+		"ws/.rex-ws/events.pid":  fmt.Sprintln(eventsPID),
+		"ws/.tinyarms/watch.pid": fmt.Sprintln(watchPID),
 	}
 	for name, content := range files {
 		path := filepath.Join(dir, name)
@@ -68,10 +70,12 @@ func TestInstallStopsOnlyRexWSJobs(t *testing.T) {
 		t.Fatalf("install.sh: %v\n%s", err, out)
 	}
 
-	select {
-	case <-eventsExited:
-	case <-time.After(5 * time.Second):
-		t.Error("install.sh left the rex-ws events process running")
+	for name, exited := range map[string]<-chan struct{}{"rex-ws events": eventsExited, "tinyarms watch": watchExited} {
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			t.Errorf("install.sh left the %s process running", name)
+		}
 	}
 	select {
 	case <-otherExited:
