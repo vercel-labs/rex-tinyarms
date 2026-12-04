@@ -3,8 +3,42 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// A title is text the agent wrote. Its control characters show as characters
+// in the pane's label, which is also the title the pane prints: here an OSC 0
+// title change after each agent's title, in copies of the adapters' fixtures.
+func TestSubagentTitleShowsControlCharacters(t *testing.T) {
+	const sent, shown = `\u001b]0;x\u0007`, "␛]0;x␇"
+	dir := t.TempDir()
+	copyWith := func(from, to, old string) string {
+		b, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(to, []byte(strings.Replace(string(b), old+`"`, old+sent+`"`, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return to
+	}
+	copyWith("../claude/testdata/agent-a1b2c3d4e5f6a7b8c.meta.json", dir+"/agent-a1.meta.json", "Review the change")
+	for log, title := range map[string]string{
+		dir + "/agent-a1.jsonl": "Review the change" + shown,
+		copyWith("../fx/testdata/log.jsonl", dir+"/fx1/log.jsonl", "Docs audit"): "Docs audit" + shown,
+	} {
+		in := &standIn{}
+		a := testApp(t, in)
+		a.newSubagentWatch().show("sid", "window:w1", log, a.shownFile("window:w1", log))
+		if label := `"label":"◇ ` + title + `"`; len(in.calls) != 1 || !strings.Contains(in.calls[0], label) {
+			t.Errorf("the pane was opened with %q, want %s", in.calls, label)
+		}
+	}
+}
 
 // A plain file per tab, as earlier versions kept, gives way to the tab's
 // folder: it no longer fails every pane for that tab.
