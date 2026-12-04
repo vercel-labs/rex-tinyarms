@@ -169,8 +169,8 @@ func TestRefreshAsksRexOncePerRound(t *testing.T) {
 	}
 }
 
-// The PR badge is looked up again only when the branch or commit changed,
-// or after badgeEvery; a merged PR isn't looked up again.
+// The PR badge is looked up on every slow round, except a merged PR's,
+// which is looked up again only once the branch or commit changed.
 func TestBadges(t *testing.T) {
 	a := testApp(t, &standIn{})
 	count := t.TempDir() + "/calls"
@@ -185,27 +185,20 @@ func TestBadges(t *testing.T) {
 		t.Errorf("badge = %q", got)
 	}
 	b.get(a, w, "main", "c1")
-	if calls() != 1 {
-		t.Errorf("looked up %d times with nothing changed", calls())
+	if calls() != 2 {
+		t.Errorf("looked up %d times in two rounds", calls())
+	}
+	t.Setenv("GH_ANSWER", `{"number":7,"state":"MERGED","isDraft":false}`)
+	if got := b.get(a, w, "main", "c1"); got != "PR#7 merged" || calls() != 3 {
+		t.Errorf("merged: %q, %d lookups", got, calls())
+	}
+	b.get(a, w, "main", "c1")
+	if calls() != 3 {
+		t.Error("looked up a merged PR again")
 	}
 	b.get(a, w, "main", "c2")
-	b.get(a, w, "topic", "c2")
-	if calls() != 3 {
-		t.Errorf("looked up %d times after two changes", calls())
-	}
-	c := b[w]
-	c.at = c.at.Add(-badgeEvery)
-	b[w] = c
-	t.Setenv("GH_ANSWER", `{"number":7,"state":"MERGED","isDraft":false}`)
-	if got := b.get(a, w, "topic", "c2"); got != "PR#7 merged" || calls() != 4 {
-		t.Errorf("after badgeEvery: %q, %d lookups", got, calls())
-	}
-	c = b[w]
-	c.at = c.at.Add(-10 * badgeEvery)
-	b[w] = c
-	b.get(a, w, "topic", "c2")
 	if calls() != 4 {
-		t.Error("looked up a merged PR again")
+		t.Error("a new commit didn't look a merged PR up again")
 	}
 	t.Setenv("GH_ANSWER", `not json`)
 	if got := b.get(a, other, "x", "c"); got != "" {

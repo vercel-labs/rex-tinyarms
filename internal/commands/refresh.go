@@ -38,30 +38,21 @@ func (a *App) prBadge(dir, branch string) string {
 	return "PR#" + strconv.Itoa(v.Number) + " " + state
 }
 
-// badgeEvery is how often a workspace's PR badge is looked up again when
-// its branch and commit haven't changed: often enough to catch a PR opened,
-// merged, closed or marked ready on GitHub within a few minutes, without a
-// gh call per workspace every minute.
-const badgeEvery = 5 * time.Minute
-
-// badges remembers each workspace's PR badge between the watcher's rounds.
+// badges remembers each workspace's PR badge between the watcher's slow
+// rounds, which look it up again: events between rounds keep the badge.
 type badges map[string]badge // by folder
 
-type badge struct {
-	branch, commit, text string
-	at                   time.Time
-}
+type badge struct{ branch, commit, text string }
 
-// get is the badge for a folder at this branch and commit. It's looked up
-// again when either changed, or after badgeEvery; a merged PR stays merged.
+// get looks up the badge for a folder at this branch and commit. A merged
+// PR stays merged: it's looked up again only once either changed.
 func (b badges) get(a *App, dir, branch, commit string) string {
 	c, seen := b[dir]
-	if seen && c.branch == branch && c.commit == commit && commit != "" &&
-		(strings.HasSuffix(c.text, " merged") || time.Since(c.at) < badgeEvery) {
+	if seen && c.branch == branch && c.commit == commit && commit != "" && strings.HasSuffix(c.text, " merged") {
 		return c.text
 	}
 	text := a.prBadge(dir, branch)
-	b[dir] = badge{branch, commit, text, time.Now()}
+	b[dir] = badge{branch, commit, text}
 	return text
 }
 
