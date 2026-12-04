@@ -104,6 +104,7 @@ func (a *App) Watch() Status {
 		w.rex = base.Over(c)
 		w.follow(c, files)
 		c.Close()
+		w.wait(files, 5*time.Second) // a server that drops each connection isn't redialed in a loop
 	}
 }
 
