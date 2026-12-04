@@ -7,11 +7,12 @@ import (
 	"testing"
 )
 
-// A title is text the agent wrote. Its control characters show as characters
-// in the pane's label, which is also the title the pane prints: here an OSC 0
-// title change after each agent's title, in copies of the adapters' fixtures.
+// A title is text the agent wrote. The pane's label, which is also the title
+// the pane prints, is its first line with control characters shown as
+// characters: here an OSC 0 title change and a second line after each agent's
+// title, in copies of the adapters' fixtures.
 func TestSubagentTitleShowsControlCharacters(t *testing.T) {
-	const sent, shown = `\u001b]0;x\u0007`, "␛]0;x␇"
+	const sent, shown = `\u001b]0;x\u0007\nsecond line`, "␛]0;x␇"
 	dir := t.TempDir()
 	copyWith := func(from, to, old string) string {
 		b, err := os.ReadFile(from)

@@ -3,7 +3,7 @@
 //
 // The text comes from files an agent writes, and can hold anything a model,
 // a tool or a file in the repo put there. Every function here that returns
-// such text passes it through Clean, so the only control sequences a pane
+// such text passes it through clean, so the only control sequences a pane
 // gets are this package's own colors.
 package view
 
@@ -12,10 +12,10 @@ import (
 	"unicode"
 )
 
-// Clean is s with each control character shown as its picture (ESC as ␛),
+// clean is s with each control character shown as its picture (ESC as ␛),
 // so a terminal prints it and doesn't act on it. Newlines and tabs stay.
 // Text without control characters comes back as it is, without a copy.
-func Clean(s string) string { return strings.Map(picture, s) }
+func clean(s string) string { return strings.Map(picture, s) }
 
 func picture(r rune) rune {
 	switch {
@@ -29,13 +29,13 @@ func picture(r rune) rune {
 	return '�' // 0x80 to 0x9f have no picture
 }
 
-// Short is the first line of a value, cut to 110 characters.
+// Short is the first line of a value, cut to 110 characters and cleaned.
 func Short(v string) string {
 	s, _, _ := strings.Cut(v, "\n")
 	if r := []rune(s); len(r) > 110 {
 		s = string(r[:109]) + "…"
 	}
-	return Clean(s)
+	return clean(s)
 }
 
 // first is the first of these fields that is text, or "".
@@ -51,7 +51,7 @@ func first(m map[string]any, keys ...string) string {
 // Tool is a tool call: its name and what it works on, from its input.
 func Tool(name string, in map[string]any) string {
 	what := first(in, "description", "command", "file_path", "path", "pattern", "url", "query", "prompt", "task", "agent")
-	return "\x1b[36m▸ " + Clean(name) + "\x1b[0m " + Short(what)
+	return "\x1b[36m▸ " + clean(name) + "\x1b[0m " + Short(what)
 }
 
 // Task is the subagent's task: its first six lines, dimmed, then a blank line.
@@ -60,11 +60,11 @@ func Task(s string) string {
 	if len(l) > 6 {
 		l = l[:6]
 	}
-	return "\x1b[2m" + Clean(strings.Join(l, "\n")) + "\x1b[0m\n"
+	return "\x1b[2m" + clean(strings.Join(l, "\n")) + "\x1b[0m\n"
 }
 
 // Failed is a failed tool call.
 func Failed(what string) string { return "\x1b[31m  ✗ " + Short(what) + "\x1b[0m" }
 
 // Said is what the subagent says, without trailing white space.
-func Said(s string) string { return Clean(strings.TrimRight(s, " \t\n\f\r\v")) }
+func Said(s string) string { return clean(strings.TrimRight(s, " \t\n\f\r\v")) }
