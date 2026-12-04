@@ -26,6 +26,7 @@ get TWIN2 ${KP}alpha--twin session_id
 check 'in separate sessions' ! eq $TWIN1 $TWIN2
 check 'labeled by key when names clash' session-label $TWIN1 $OK2
 wait-until 120 0.25 isfile $T/ws/.spares/$OK2/.git
+wait-until 120 0.25 isfile $T/ws/.spares/${KP}alpha/.git
 check 'each has its own ready checkout' isfile $T/ws/.spares/$OK2/.git && isfile $T/ws/.spares/${KP}alpha/.git
 ta archive twin --yes
 check 'a name in two repos is ambiguous' out-glob '*use one of: *'$OK2'/twin*'

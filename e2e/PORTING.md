@@ -306,7 +306,7 @@ Line is the check's line in `tests/e2e.zsh`; section is its numbered section.
 | 718 | 28 | each with its own record | `28_same_folder_name.txtar:23` |
 | 719 | 28 | in separate sessions | `28_same_folder_name.txtar:26` |
 | 720 | 28 | labeled by key when names clash | `28_same_folder_name.txtar:27` |
-| 722 | 28 | each has its own ready checkout | `28_same_folder_name.txtar:29` |
+| 722 | 28 | each has its own ready checkout | `28_same_folder_name.txtar:30` |
 | 724 | 28 | a name in two repos is ambiguous | `28_same_folder_name.txtar:31` |
 | 726 | 28 | REPO-KEY/NAME picks one | `28_same_folder_name.txtar:33` |
 | 728 | 28 | or run it from the folder | `28_same_folder_name.txtar:35` |
