@@ -33,7 +33,7 @@ func noteServer(t *testing.T, a *App) {
 func logText(a *App) string { return readTrim(a.log()) }
 
 func TestReconcileArchivesAClosedTab(t *testing.T) {
-	s := &standIn{answers: map[string]string{whoami: inst, ls: noSession, "window ls -s s1 --json": `{"windows":[]}`}}
+	s := &standIn{answers: map[string]string{whoami: inst, ls: noSession, "window ls -s s1 --json": `{"revision":1,"session_id":"s1","windows":[]}`}}
 	a := testApp(t, s)
 	noteServer(t, a)
 	repo := gitRepo(t)
@@ -63,10 +63,10 @@ func TestReconcileNeverArchivesOnDoubt(t *testing.T) {
 		"rex fails":       {answers: map[string]string{whoami: inst}},
 		"no sessions":     {answers: map[string]string{whoami: inst, ls: `{"sessions":[]}`}},
 		"garbage":         {answers: map[string]string{whoami: inst, ls: `<html>`}},
-		"tabs unreadable": {answers: map[string]string{whoami: inst, ls: `{"sessions":[{"session_id":"s1"}]}`}},
-		"back on recheck": {answers: map[string]string{whoami: inst, ls: `{"sessions":[{"session_id":"s1"}]}`,
-			"window ls -s s1 --json": `{"windows":[{"window_id":"w1"}]}`},
-			next: map[string][]string{"window ls -s s1 --json": {`{"windows":[]}`}}},
+		"tabs unreadable": {answers: map[string]string{whoami: inst, ls: `{"sessions":[{"session_id":"s1","label":"alpha"}]}`}},
+		"back on recheck": {answers: map[string]string{whoami: inst, ls: `{"sessions":[{"session_id":"s1","label":"alpha"}]}`,
+			"window ls -s s1 --json": `{"revision":1,"session_id":"s1","windows":[{"window_id":"w1","layers":[]}]}`},
+			next: map[string][]string{"window ls -s s1 --json": {`{"revision":1,"session_id":"s1","windows":[]}`}}},
 		"no server": {answers: map[string]string{ls: noSession}},
 	} {
 		a := testApp(t, s)
@@ -119,11 +119,11 @@ func TestCloseWorkspace(t *testing.T) {
 		answers map[string]string
 		want    string // the closing call, or ""
 	}{
-		"other tabs": {map[string]string{ls: `{"sessions":[{"session_id":"s1"}]}`,
-			"window ls -s s1 --json": `{"windows":[{"window_id":"w1"},{"window_id":"w2"}]}`, "window close -s s1 w1": ""}, "window close -s s1 w1"},
-		"last tab": {map[string]string{ls: `{"sessions":[{"session_id":"s1"}]}`,
-			"window ls -s s1 --json": `{"windows":[{"window_id":"w1"}]}`, "kill s1": ""}, "kill s1"},
-		"tabs unreadable": {map[string]string{ls: `{"sessions":[{"session_id":"s1"}]}`}, ""},
+		"other tabs": {map[string]string{ls: `{"sessions":[{"session_id":"s1","label":"alpha"}]}`,
+			"window ls -s s1 --json": `{"revision":1,"session_id":"s1","windows":[{"window_id":"w1","layers":[]},{"window_id":"w2","layers":[]}]}`, "window close -s s1 w1": ""}, "window close -s s1 w1"},
+		"last tab": {map[string]string{ls: `{"sessions":[{"session_id":"s1","label":"alpha"}]}`,
+			"window ls -s s1 --json": `{"revision":1,"session_id":"s1","windows":[{"window_id":"w1","layers":[]}]}`, "kill s1": ""}, "kill s1"},
+		"tabs unreadable": {map[string]string{ls: `{"sessions":[{"session_id":"s1","label":"alpha"}]}`}, ""},
 		"rex fails":       {map[string]string{}, ""},
 	} {
 		s := &standIn{answers: c.answers}
@@ -153,7 +153,7 @@ func TestRefreshAsksRexOncePerRound(t *testing.T) {
 		windows = append(windows, fmt.Sprintf(`{"window_id":"w%d","label":"⎇ w%d","layers":[{"kind":"tiled","blocks":[{"block_id":"b%d"}]}]}`, i, i, i))
 		answers[fmt.Sprintf("block call -s s1 -b b%d program_status {}", i)] = `{"records":[{"state":"working","updated_at":"` + epoch.Now() + `"}]}`
 	}
-	answers[view("s1")] = `{"revision":1,"windows":[` + strings.Join(windows, ",") + `]}`
+	answers[view("s1")] = `{"revision":1,"session_id":"s1","windows":[` + strings.Join(windows, ",") + `]}`
 	a.Refresh()
 	if n := s.called(ls); n != 1 {
 		t.Errorf("rex ls ran %d times", n)
@@ -250,7 +250,7 @@ func TestReviveKeepsTheListUntilEveryPaneIsHandled(t *testing.T) {
 
 func TestSnapshotKeepsAPaneThatCantAnswer(t *testing.T) {
 	s := &standIn{answers: map[string]string{whoami: inst, ls: `{"sessions":[{"session_id":"s1","label":"alpha"}]}`,
-		"api call -s s1 session.view {}":    `{"windows":[{"window_id":"w1","label":"⎇ one","layers":[{"kind":"tiled","blocks":[{"block_id":"b1"},{"block_id":"b2"}]}]}]}`,
+		"api call -s s1 session.view {}":    `{"revision":1,"session_id":"s1","windows":[{"window_id":"w1","label":"⎇ one","layers":[{"kind":"tiled","blocks":[{"block_id":"b1"},{"block_id":"b2"}]}]}]}`,
 		"block call -s s1 -b b2 process {}": `{"foreground":{"pid":1,"cwd":"/","argv0":"launchd"}}`,
 	}}
 	a := testApp(t, s)

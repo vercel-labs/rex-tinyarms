@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
@@ -85,18 +84,23 @@ func (a *App) Watch() Status {
 	if !ok {
 		a.logf("can't follow file changes in %s; changed files won't count as activity", a.ws)
 	}
-	base, away := a.rex, false
+	base, last := a.rex, rex.Answered
+	invalid := func(typ string) { a.logf("skipping malformed %s events from Rex", typ) }
 	for {
-		c, ok := rex.Dial(true)
-		if !ok {
-			if !away {
+		c, answer := rex.Follow(invalid)
+		if answer != last {
+			switch answer {
+			case rex.NoServer:
 				a.logf("Rex isn't answering; waiting for it")
-				away = true
+			case rex.NotRex:
+				a.logf("Rex answers, but not in the protocol tinyarms speaks; waiting for one that does")
 			}
+			last = answer
+		}
+		if answer != rex.Answered {
 			w.wait(files, 5*time.Second)
 			continue
 		}
-		away = false
 		w.rex = base.Over(c)
 		w.follow(c, files)
 		c.Close()
@@ -175,46 +179,27 @@ func (w *watcher) handle(e rex.Event) {
 		}
 		w.reconcile(w.readTabs())
 	case "session_view_changed":
-		var v struct{ Revision int64 }
-		if v0, seen := w.views[e.Session]; seen && json.Unmarshal(e.Payload, &v) == nil && v.Revision > v0.Revision {
+		if v0, seen := w.views[e.Session]; seen && e.Revision > v0.Revision {
 			w.readView(e.Session)
 		}
 		w.snapshotSoon()
 	case "session_created":
 		w.snapshotSoon()
 	case "session_label_changed":
-		var v struct{ Label string }
-		if json.Unmarshal(e.Payload, &v) == nil {
-			w.labelRepoSessions([]rex.Session{{ID: e.Session, Label: v.Label}})
-		}
+		w.labelRepoSessions([]rex.Session{{ID: e.Session, Label: e.Label}})
 		w.snapshotSoon()
 	case "window_label_changed":
-		var v struct {
-			WindowID string `json:"window_id"`
-		}
-		if json.Unmarshal(e.Payload, &v) == nil {
-			w.readView(e.Session)
-			if r := w.workspaceIn(e.Session, v.WindowID); r != nil {
-				w.relabel(r, false)
-			}
+		w.readView(e.Session)
+		if r := w.workspaceIn(e.Session, e.Window); r != nil {
+			w.relabel(r, false)
 		}
 		w.snapshotSoon()
 	case "event_dropped":
-		var v struct {
-			SessionID string `json:"session_id"`
+		if _, seen := w.views[e.Session]; seen {
+			w.readView(e.Session)
 		}
-		if json.Unmarshal(e.Payload, &v) == nil {
-			if _, seen := w.views[v.SessionID]; seen {
-				w.readView(v.SessionID)
-			}
-		}
-	case "block_event":
-		if e.Name == "program_status_changed" {
-			var v struct{ Record rex.Status }
-			if json.Unmarshal(e.Payload, &v) == nil {
-				w.agentReported(e.Session, e.Block, v.Record)
-			}
-		}
+	case "program_status_changed":
+		w.agentReported(e.Session, e.Block, e.Status)
 	}
 }
 

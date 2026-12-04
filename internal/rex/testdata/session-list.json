@@ -1,0 +1,16 @@
+{
+  "sessions": [
+    {
+      "session_id": "session:01a1a926-3b56-709c-a73b-54d9a7ae59e1",
+      "label": "alpha"
+    },
+    {
+      "session_id": "session:01a1a94a-4d25-7a83-974e-f19c13d6e2f5",
+      "label": "beta"
+    },
+    {
+      "session_id": "session:01a1c18d-c45f-78cd-8c44-e55fd066d8ba",
+      "label": "gamma"
+    }
+  ]
+}

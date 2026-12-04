@@ -1,0 +1,31 @@
+{
+  "pid": 2208,
+  "instance_id": "97b97083-6d89-46ff-adf2-7692f40847c3",
+  "host_id": "c50b7362-1333-4f53-80c3-851cfee6f6f8",
+  "started_at": "2026-12-04T15:30:43.514759Z",
+  "exit_empty": false,
+  "session_count": 24,
+  "tailscale": {
+    "state": "disabled",
+    "allow_tailnet_members": false
+  },
+  "pairing": {
+    "state": "off"
+  },
+  "api_revision": 31,
+  "config": {
+    "generation": 2,
+    "hash": "4818a6b08c392ad603cd1776c3dc3a429ff7f90b298e95c60f3ecec48961291b"
+  },
+  "listeners": [
+    {
+      "endpoint": "unix:///Users/me/Library/Application%20Support/rex/server.sock",
+      "addresses": [
+        "/Users/me/Library/Application Support/rex/server.sock"
+      ],
+      "transport": "unix",
+      "admission": "peer_credentials",
+      "primary": true
+    }
+  ]
+}

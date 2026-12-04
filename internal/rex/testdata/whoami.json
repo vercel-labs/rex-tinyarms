@@ -1,0 +1,28 @@
+{
+  "principal": {
+    "kind": "peer",
+    "transport": "unix",
+    "display": "uid 501",
+    "uid": 501,
+    "gid": 20,
+    "pid": 89951
+  },
+  "account": "me",
+  "endpoint": "unix:///Users/me/Library/Application%20Support/rex/server.sock",
+  "pid": 2208,
+  "instance_id": "97b97083-6d89-46ff-adf2-7692f40847c3",
+  "host_id": "c50b7362-1333-4f53-80c3-851cfee6f6f8",
+  "started_at": "2026-12-04T15:30:43.514759Z",
+  "rex_version": "1.0.1",
+  "api_revision": 31,
+  "exit_empty": false,
+  "session_count": 24,
+  "log_path": "/Users/me/Library/Application Support/rex/servers/2a25e3f40534b0896c78eac04fd668ec492c476804a82e3e196a7c002b51385b.log",
+  "tailscale": {
+    "state": "disabled",
+    "allow_tailnet_members": false
+  },
+  "session_id": "session:01a1a926-3b56-709c-a73b-54d9a7ae59e1",
+  "window_id": "window:01a1a926-3b70-7c02-bb15-0ab86863903c",
+  "block_id": "block:01a1a926-3b56-71b1-8e23-95e86735cd14"
+}

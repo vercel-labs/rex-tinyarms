@@ -13,7 +13,7 @@ import (
 
 func TestTabState(t *testing.T) {
 	s := &standIn{answers: map[string]string{
-		"window ls -s s1 --json": `{"windows":[{"window_id":"w1"}]}`,
+		"window ls -s s1 --json": `{"revision":1,"session_id":"s1","windows":[{"window_id":"w1","layers":[]}]}`,
 		"window ls -s s2 --json": `{"error":"busy"}`,
 	}}
 	listed := []rex.Session{{ID: "s1"}, {ID: "s2"}}

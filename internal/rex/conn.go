@@ -26,10 +26,12 @@ type Conn struct {
 	wait map[string]chan reply
 	done chan struct{} // closed when the connection ends
 
-	// Events delivers the server's events, in order, if Dial was asked for
-	// them; it's closed after the last one, once the connection ends.
-	Events <-chan Event
-	events chan Event // the reader's side, nil if nobody listens
+	// Events delivers the server's events, in order, on a connection made
+	// with Follow; it's closed after the last one, once the connection ends.
+	Events  <-chan Event
+	events  chan Event       // the reader's side, nil if nobody listens
+	invalid func(typ string) // told of the first malformed event of each type
+	bad     map[string]bool  // the types told of
 }
 
 type reply struct {
@@ -37,16 +39,29 @@ type reply struct {
 	ok      bool
 }
 
-// An Event is one of the server's events. A session's event carries its
-// Session; a block's own event (a block_event) carries its Block and the
-// event's Name. Payload is the event's fields.
+// An Event is one of the server's events that tinyarms follows, checked
+// and decoded: window_closed, session_created, session_destroyed,
+// session_view_changed, session_label_changed, window_label_changed,
+// event_dropped, and a terminal's program_status_changed. Type is the
+// event's name, and the other fields are the ones its type has.
 type Event struct {
-	Type    string
-	Session string
-	Block   string
-	Name    string
-	Payload json.RawMessage
+	Type     string
+	Session  string // the session it's about; "" for an event_dropped about the whole server
+	Window   string // window_label_changed
+	Label    string // session_label_changed
+	Revision int64  // session_view_changed
+	Block    string // program_status_changed
+	Status   Status // program_status_changed
 }
+
+// An Answer is how dialing the server went.
+type Answer int
+
+const (
+	Answered Answer = iota
+	NoServer        // nothing answers on the socket
+	NotRex          // something answers, but not with the protocol this client speaks
+)
 
 // apiRevision is the revision of the API this client was written for.
 const apiRevision = 24
@@ -71,34 +86,46 @@ func SocketPath() string {
 	return ""
 }
 
-// Dial connects to the server. With events, the connection follows every
-// server event (session.attach_all with scope "all"); without, it only gets
-// to use every session. ok is false if no server answers, or it doesn't
-// speak the protocol.
-func Dial(events bool) (*Conn, bool) {
+// Dial connects to the server, to call methods on every session. The
+// connection is nil unless the server Answered.
+func Dial() (*Conn, Answer) { return dial(false, nil) }
+
+// Follow connects to the server as Dial does, and follows every server
+// event (session.attach_all with scope "all") on Events. An event of a type
+// it follows that is malformed is skipped; invalid, called from the reader,
+// is told the first time each type is.
+func Follow(invalid func(typ string)) (*Conn, Answer) { return dial(true, invalid) }
+
+func dial(events bool, invalid func(string)) (*Conn, Answer) {
 	path := SocketPath()
 	if path == "" {
-		return nil, false
+		return nil, NoServer
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	reached := false // the socket took the connection: whatever fails after is a server that isn't Rex
 	// No keep-alives: a server that answers without upgrading would leave
 	// the connection idle in this transport, open for good.
 	unix := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		c, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+		reached = reached || err == nil
+		return c, err
 	}}
 	ws, _, err := websocket.Dial(ctx, "ws://localhost/api/control", &websocket.DialOptions{
 		HTTPClient:   &http.Client{Transport: unix},
 		Subprotocols: []string{"rex.control.v1"},
 	})
 	if err != nil {
-		return nil, false
+		if reached {
+			return nil, NotRex
+		}
+		return nil, NoServer
 	}
 	ws.SetReadLimit(maxMessage)
-	c := &Conn{ws: ws, wait: map[string]chan reply{}, done: make(chan struct{})}
+	c := &Conn{ws: ws, wait: map[string]chan reply{}, done: make(chan struct{}), invalid: invalid, bad: map[string]bool{}}
 	if ws.Subprotocol() != "rex.control.v1" || !c.hello(ctx) {
 		ws.CloseNow()
-		return nil, false
+		return nil, NotRex
 	}
 	if events {
 		out := make(chan Event)
@@ -113,9 +140,9 @@ func Dial(events bool) (*Conn, bool) {
 	}
 	if !c.Call("session.attach_all", map[string]string{"event_scope": scope}, nil) {
 		c.Close()
-		return nil, false
+		return nil, NotRex
 	}
-	return c, true
+	return c, Answered
 }
 
 // maxMessage is the largest message read: the server sends at most 1 MiB.
@@ -205,55 +232,27 @@ func (c *Conn) read() {
 				ch <- reply{m.Payload, len(m.Error) == 0 || string(m.Error) == "null"}
 			}
 		case "event":
-			if c.events != nil {
-				if e, ok := parseEvent(m.Payload); ok {
-					c.events <- e
+			if c.events == nil {
+				continue
+			}
+			switch e, outcome := parseEvent(m.Payload); outcome {
+			case eventOK:
+				c.events <- e
+			case eventInvalid:
+				if !c.bad[e.Type] {
+					c.bad[e.Type] = true
+					if c.invalid != nil {
+						c.invalid(e.Type)
+					}
 				}
 			}
 		}
 	}
 }
 
-// parseEvent unwraps a session's event, and a block's event inside it.
-func parseEvent(p json.RawMessage) (Event, bool) {
-	var e struct {
-		Type    string
-		Payload json.RawMessage
-	}
-	if json.Unmarshal(p, &e) != nil || e.Type == "" {
-		return Event{}, false
-	}
-	if e.Type != "session_event" {
-		return Event{Type: e.Type, Payload: e.Payload}, true
-	}
-	var s struct {
-		SessionID string `json:"session_id"`
-		Event     struct {
-			Type    string
-			Payload json.RawMessage
-		}
-	}
-	if json.Unmarshal(e.Payload, &s) != nil || s.Event.Type == "" {
-		return Event{}, false
-	}
-	ev := Event{Type: s.Event.Type, Session: s.SessionID, Payload: s.Event.Payload}
-	if ev.Type == "block_event" {
-		var b struct {
-			BlockID string `json:"block_id"`
-			Name    string
-			Payload json.RawMessage
-		}
-		if json.Unmarshal(ev.Payload, &b) != nil {
-			return Event{}, false
-		}
-		ev.Block, ev.Name, ev.Payload = b.BlockID, b.Name, b.Payload
-	}
-	return ev, true
-}
-
 // Call calls a server method and decodes its result into out, unless out
 // is nil. ok is false if the call failed, the connection ended first, the
-// server took over 10 seconds, or the result isn't of out's shape.
+// server took over callTimeout, or the result isn't of out's shape.
 func (c *Conn) Call(method string, payload, out any) bool {
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -272,7 +271,7 @@ func (c *Conn) Call(method string, payload, out any) bool {
 	c.wait[id] = ch
 	c.mu.Unlock()
 	req, _ := json.Marshal(map[string]any{"type": "request", "id": id, "method": method, "payload": json.RawMessage(body)})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
 	if c.ws.Write(ctx, websocket.MessageText, req) != nil {
 		c.Close()
@@ -288,6 +287,9 @@ func (c *Conn) Call(method string, payload, out any) bool {
 		return false
 	}
 }
+
+// callTimeout is how long a call waits for its answer. Tests shorten it.
+var callTimeout = 10 * time.Second
 
 // Done is closed when the connection has ended.
 func (c *Conn) Done() <-chan struct{} { return c.done }

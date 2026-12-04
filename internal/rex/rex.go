@@ -75,7 +75,7 @@ func (r *Rex) conn() *Conn {
 		}
 	}
 	if s.conn == nil && !s.fixed {
-		s.conn, _ = Dial(false)
+		s.conn, _ = Dial()
 	}
 	return s.conn
 }
@@ -195,17 +195,15 @@ func Listed(sessions []Session, sid string) bool {
 // Windows is `rex window ls` for a session. ok is false if rex failed or
 // the answer has no list of windows.
 func (r *Rex) Windows(sid string) ([]Window, bool) {
-	var v struct{ Windows *[]Window }
-	var ok bool
 	if r.sock != nil {
-		ok = r.api("session.view", map[string]string{"session_id": sid}, &v)
-	} else {
-		ok = r.call(&v, false, "window", "ls", "-s", sid, "--json")
+		v, ok := r.SessionView(sid)
+		return v.Windows, ok
 	}
-	if !ok || v.Windows == nil {
+	var v View // window ls answers with the session's view
+	if !r.call(&v, false, "window", "ls", "-s", sid, "--json") || v.SessionID != sid {
 		return nil, false
 	}
-	return *v.Windows, true
+	return v.Windows, true
 }
 
 // FindWindow is the window with this id, if it's in the list.
@@ -221,18 +219,26 @@ func FindWindow(windows []Window, wid string) (Window, bool) {
 // View is a session's `session.view`. Its Revision goes up with every
 // change.
 type View struct {
+	SessionID      string   `json:"session_id"`
 	Revision       int64    `json:"revision"`
 	ActiveWindowID string   `json:"active_window_id"`
 	Windows        []Window `json:"windows"`
 }
 
-// SessionView asks a session for its view.
+// SessionView asks a session for its view. ok is false if Rex can't
+// answer, or answers with another session's view.
 func (r *Rex) SessionView(sid string) (View, bool) {
 	var v View
+	var ok bool
 	if r.sock != nil {
-		return v, r.api("session.view", map[string]string{"session_id": sid}, &v)
+		ok = r.api("session.view", map[string]string{"session_id": sid}, &v)
+	} else {
+		ok = r.call(&v, false, "api", "call", "-s", sid, "session.view", "{}")
 	}
-	return v, r.call(&v, false, "api", "call", "-s", sid, "session.view", "{}")
+	if !ok || v.SessionID != sid {
+		return View{}, false
+	}
+	return v, true
 }
 
 // Process is a pane's `process` answer: its foreground process, and the
@@ -279,12 +285,18 @@ type Status struct {
 // ProgramStatus lists the states the programs in a pane reported.
 func (r *Rex) ProgramStatus(sid, bid string) ([]Status, bool) {
 	var v struct {
-		Records []Status `json:"records"`
+		Records *[]Status `json:"records"`
 	}
+	var ok bool
 	if r.sock != nil {
-		return v.Records, r.block(sid, bid, "program_status", &v)
+		ok = r.block(sid, bid, "program_status", &v)
+	} else {
+		ok = r.call(&v, false, "block", "call", "-s", sid, "-b", bid, "program_status", "{}")
 	}
-	return v.Records, r.call(&v, false, "block", "call", "-s", sid, "-b", bid, "program_status", "{}")
+	if !ok || v.Records == nil {
+		return nil, false
+	}
+	return *v.Records, true
 }
 
 // InstanceID is the running server's instance id, or "" if rex can't say.
@@ -294,10 +306,10 @@ func (r *Rex) InstanceID() string {
 	}
 	if r.sock != nil {
 		r.api("server.status", struct{}{}, &v)
-		return v.InstanceID
+	} else {
+		r.call(&v, false, "whoami", "--json")
 	}
-	r.call(&v, false, "whoami", "--json")
-	return v.InstanceID
+	return v.InstanceID // "" if it's missing or not a string
 }
 
 // NewWindow opens a tab in a session, running command in dir, and returns

@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -16,7 +15,7 @@ import (
 // against a stand-in Rex.
 
 const (
-	oneTab    = `{"revision":3,"windows":[{"window_id":"w1","label":"⎇ sleepy 🕒","layers":[{"kind":"tiled","blocks":[{"block_id":"b1"}]}]}]}`
+	oneTab    = `{"revision":3,"session_id":"s1","windows":[{"window_id":"w1","label":"⎇ sleepy 🕒","layers":[{"kind":"tiled","blocks":[{"block_id":"b1"}]}]}]}`
 	clearName = "api call -s s1 session.set_window_label"
 )
 
@@ -31,8 +30,8 @@ func sleepy(t *testing.T, a *App) *records.Record {
 }
 
 func statusEvent(sid, bid, state string, at time.Time) rex.Event {
-	p, _ := json.Marshal(map[string]any{"id": "", "record": map[string]string{"state": state, "updated_at": at.UTC().Format(time.RFC3339)}})
-	return rex.Event{Type: "block_event", Session: sid, Block: bid, Name: "program_status_changed", Payload: p}
+	return rex.Event{Type: "program_status_changed", Session: sid, Block: bid,
+		Status: rex.Status{State: state, UpdatedAt: at.UTC().Format(time.RFC3339)}}
 }
 
 func renamedTo(s *standIn) []string {
@@ -106,8 +105,8 @@ func TestViewChangesByRevision(t *testing.T) {
 	sleepy(t, a)
 	w := a.newWatcher()
 	w.window("s1", "w1")
-	for _, rev := range []string{"2", "3", "4"} {
-		w.handle(rex.Event{Type: "session_view_changed", Session: "s1", Payload: json.RawMessage(`{"revision":` + rev + `}`)})
+	for _, rev := range []int64{2, 3, 4} {
+		w.handle(rex.Event{Type: "session_view_changed", Session: "s1", Revision: rev})
 	}
 	if n := s.called(view("s1")); n != 2 {
 		t.Errorf("session.view ran %d times; want 2 (first read, then revision 4)", n)
@@ -120,13 +119,13 @@ func TestViewChangesByRevision(t *testing.T) {
 // A tab renamed in Rex gives the workspace its new name, at once.
 func TestRenameIsAdopted(t *testing.T) {
 	s := &standIn{answers: map[string]string{
-		view("s1"):                        `{"revision":4,"windows":[{"window_id":"w1","label":"mine","layers":[]}]}`,
+		view("s1"):                        `{"revision":4,"session_id":"s1","windows":[{"window_id":"w1","label":"mine","layers":[]}]}`,
 		"window rename -s s1 w1 ⎇ mine 🕒": "",
 	}}
 	a := testApp(t, s)
 	r := sleepy(t, a)
 	w := a.newWatcher()
-	w.handle(rex.Event{Type: "window_label_changed", Session: "s1", Payload: json.RawMessage(`{"window_id":"w1","label":"mine"}`)})
+	w.handle(rex.Event{Type: "window_label_changed", Session: "s1", Window: "w1"})
 	if now, _ := records.Read(r.File); now.Str("display") != "mine" {
 		t.Errorf("display = %q", now.Str("display"))
 	}
@@ -139,24 +138,24 @@ func TestRenameIsAdopted(t *testing.T) {
 // shows is never treated as gone, whatever the event said.
 func TestCloseEventAsksRex(t *testing.T) {
 	s := &standIn{answers: map[string]string{whoami: inst, ls: `{"sessions":[{"session_id":"s1","label":"alpha"}]}`,
-		"window ls -s s1 --json": `{"windows":[{"window_id":"w1"}]}`}}
+		"window ls -s s1 --json": `{"revision":1,"session_id":"s1","windows":[{"window_id":"w1","layers":[]}]}`}}
 	a := testApp(t, s)
 	noteServer(t, a)
 	r := sleepy(t, a)
 	w := a.newWatcher()
-	w.handle(rex.Event{Type: "window_closed", Session: "s1", Payload: json.RawMessage(`{"window_id":"w1"}`)})
+	w.handle(rex.Event{Type: "window_closed", Session: "s1"})
 	if got := status(t, r); got != "active" {
 		t.Errorf("a tab Rex still shows was %s after a close event", got)
 	}
 	// Rex failing is no answer either.
 	s.answers = map[string]string{}
-	w.handle(rex.Event{Type: "session_destroyed", Session: "s1", Payload: json.RawMessage(`{"session_id":"s1"}`)})
+	w.handle(rex.Event{Type: "session_destroyed", Session: "s1"})
 	if got := status(t, r); got != "active" {
 		t.Errorf("Rex failing after a close event left it %s", got)
 	}
 	// Gone, and gone again on the recheck: archived.
 	s.answers = map[string]string{whoami: inst, ls: noSession}
-	w.handle(rex.Event{Type: "session_destroyed", Session: "s1", Payload: json.RawMessage(`{"session_id":"s1"}`)})
+	w.handle(rex.Event{Type: "session_destroyed", Session: "s1"})
 	if got := status(t, r); got != "archived" {
 		t.Errorf("a closed tab is %s", got)
 	}

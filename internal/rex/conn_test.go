@@ -21,9 +21,8 @@ func TestDialClosesWhatDoesntUpgrade(t *testing.T) {
 	s := newStandIn(t)
 	s.plain = true
 	for range 3 {
-		if c, ok := Dial(false); ok {
-			c.Close()
-			t.Fatal("Dial took a plain HTTP answer")
+		if _, answer := Dial(); answer != NotRex {
+			t.Fatalf("Dial = %v; want NotRex", answer)
 		}
 	}
 	if !waitFor(func() bool { return s.open() == 0 }) {
