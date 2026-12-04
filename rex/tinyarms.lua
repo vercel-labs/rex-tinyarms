@@ -160,9 +160,10 @@ local function setup(opts)
   end
 
   -- Close guard: closing a workspace tab with unsaved work is refused and
-  -- opens the Archive prompt instead. Anything else closes as usual. Closes
-  -- that skip these keys, like the tab's close button, can't be intercepted;
-  -- tinyarms handles them afterwards.
+  -- opens the Archive prompt instead. A tab closes only when the check ran
+  -- and found it safe; a check that failed keeps the tab open and reports
+  -- why. Closes that skip these keys, like the tab's close button, can't be
+  -- intercepted; tinyarms handles them afterwards.
   if opts.guard_close then
     -- The tab holding block_id, how many panes it has, and the kind of layer
     -- the block is in. Floating layers, like a popup, aren't panes: closing
@@ -181,6 +182,8 @@ local function setup(opts)
       end
     end
 
+    local check_seconds = 10
+
     rex.action{
       name = "tinyarms_guard_close",
       title = "Close (Checking Workspaces)",
@@ -189,15 +192,31 @@ local function setup(opts)
       args = { action = "string?" },
       run = function(ctx, args)
         local action = args.action or "client.close"
-        local view = rex.session.view{}
+        local view, view_err = rex.session.view{}
+        if not view then
+          error("tinyarms: not closed, Rex couldn't list this session's tabs: " .. view_err
+            .. ". A tab's close button still closes it.", 0)
+        end
         local w, panes, kind
-        if view and ctx.block_id then w, panes, kind = window_of(view, ctx.block_id) end
+        if ctx.block_id then w, panes, kind = window_of(view, ctx.block_id) end
         local closes_tab = action == "client.tab.close" or (kind == "tiled" and panes <= 1)
         if w and closes_tab then
-          local r = rex.exec({ bin, "check-close", w.window_id }, { timeout = 10, env = env })
+          local r, err = rex.exec({ bin, "check-close", w.window_id }, { timeout = check_seconds, env = env })
           if r and r.code == 3 then
             popup(ctx, "close-guard")
             return
+          end
+          if not (r and r.ok) then
+            local why
+            if not r then
+              why = "didn't run: " .. err
+            elseif r.timed_out then
+              why = "took longer than " .. check_seconds .. " seconds"
+            else
+              why = "failed with exit " .. r.code .. ": " .. r.stderr:gsub("%s+$", "")
+            end
+            error("tinyarms: tab not closed, its check for unsaved work " .. why
+              .. ". The tab's close button still closes it.", 0)
           end
         end
         rex.client.queue(action)

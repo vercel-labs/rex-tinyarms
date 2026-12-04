@@ -127,7 +127,7 @@ The list lives in `~/rex-workspaces/.tinyarms/snapshot.json`. Sessions named `ti
 
 ## Closing tabs
 
-With `--guard-close`, cmd+w and alt+cmd+w refuse to close a workspace tab that has uncommitted or unpushed work, and open the Archive prompt instead. This replaces Rex's own bindings for those two keys.
+With `--guard-close`, cmd+w and alt+cmd+w refuse to close a workspace tab that has uncommitted or unpushed work, and open the Archive prompt instead. If the check itself fails (the `tinyarms` command is missing, fails or takes longer than 10 seconds, or Rex can't list the session's tabs), the keys close no tab, workspace tab or not, and the error says why; a tab's close button still closes it. This replaces Rex's own bindings for those two keys.
 
 Tabs closed any other way, like the close button or Close Session, are handled afterwards. tinyarms deletes the folder only if all of these hold:
 
