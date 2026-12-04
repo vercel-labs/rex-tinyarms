@@ -20,13 +20,12 @@ reload=1
 say() { print -- "$*" }
 
 # Stop background processes (their pid files are in the state folder).
-for p in watch events subagents; do
+for p in watch subagents; do
   f=$STATE_DIR/$p.pid
   # Only the job the file is for: a pid reused after a reboot may be another program.
-  what="tinyarms $p"; [[ $p == events ]] && what="do $STATE_DIR/events.lua"
-  [[ -f $f && $(ps -o command= -p "$(<$f)" 2>/dev/null) == *"$what"* ]] && kill "$(<$f)" 2>/dev/null && say "Stopped tinyarms $p"
+  [[ -f $f && $(ps -o command= -p "$(<$f)" 2>/dev/null) == *"tinyarms $p"* ]] && kill "$(<$f)" 2>/dev/null && say "Stopped tinyarms $p"
 done
-pkill -f "rex do $STATE_DIR/events.lua" 2>/dev/null   # followers from before they recorded their own pid
+pkill -f "do $STATE_DIR/events.lua" 2>/dev/null   # earlier versions' event follower
 
 # Remove the require line.
 if [[ -f $INIT ]] && grep -q 'require("tinyarms")' "$INIT"; then

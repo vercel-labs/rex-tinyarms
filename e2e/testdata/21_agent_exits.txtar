@@ -1,10 +1,10 @@
 # Section 21 of e2e.zsh: when the agent exits (Ctrl-C, /exit, a crash), the
 # tab stays open with a shell in the workspace; only the user closes it. An
-# event follower runs here in e2e.zsh, so this script starts one too.
+# event follower runs here in e2e.zsh; this script starts the background process.
 
 mkdir $T/src
 write $T/agents.conf 'Shell | zsh | | '
-bg events $W events
+bg watch $W watch
 
 mkrepo iota
 ta repo add $T/src/iota

@@ -1,6 +1,6 @@
 # Porting tests/e2e.zsh to Go
 
-`go test ./e2e/...` runs the same 260 checks as `tests/e2e.zsh` did, against
+`go test ./e2e/...` runs the 260 checks `tests/e2e.zsh` had, and 3 since, against
 the binary named by `$TINYARMS_BIN` (default `dist/tinyarms`). The zsh suite
 is gone; it's in the history before the commit that removed it. Each check keeps its
 name, scenario and assertion. This file maps every check to the line of the
@@ -43,11 +43,11 @@ earlier sections of e2e.zsh did.
 | Script | Sections | Notes |
 | --- | --- | --- |
 | `01_new_restore` | 1-13, end of 23, final cleanup check | Share the repos alpha, beta, gamma, delta and their sessions. |
-| `14_close_tabs` | 14-16 | Share eps; event follower running. |
+| `14_close_tabs` | 14-16 | Share eps; background process running (it follows Rex's events). |
 | `17_fail_safe` | 17-18 | Share zeta; no event follower (e2e.zsh stops it in 17). |
-| `19_agent_picker` | 19 | Event follower running (section 18's watcher restarts it in e2e.zsh); beta in the picker so `^eta` still has something to rule out. |
-| `20_branch_switch` | 20 | Event follower running. |
-| `21_agent_exits` | 21 | Event follower running. |
+| `19_agent_picker` | 19 | Background process running (section 18's watcher restarted the event follower in e2e.zsh); beta in the picker so `^eta` still has something to rule out. |
+| `20_branch_switch` | 20 | Background process running. |
+| `21_agent_exits` | 21 | Background process running. |
 | `22_revive` | 22 | No event follower (e2e.zsh stops it). |
 | `23_pr_urls` | 23 | alpha and tinyarms-test-snap-repo in the picker, section 22's agents file exported, as in e2e.zsh. |
 | `24_archive_refuses` | 24-25 | Share the workspace loose. |
@@ -57,7 +57,7 @@ earlier sections of e2e.zsh did.
 | `29_agent_ids` | 29-30 | Share the session tinyarms-test-snap-alias. |
 | `31_stale_pid_file` | 31 | |
 | `32_help` | 32 | |
-| `33_idle_clock` | 33 | |
+| `33_idle_clock` | 33 | Starts the background process for the checks on activity seen as it happens. |
 | `34_prompt` | 34 | |
 | `35_subagents` | 35 | |
 
@@ -73,12 +73,13 @@ None of these weakens a check.
   `^prrepo` not tinyarms-test-snap-repo), that repo is in the picker too.
 - **The two checks on ready checkouts at the end of section 23** ("ready
   checkouts aren't workspaces", "repo rm removes its ready checkout") are in
-  `01_new_restore`, which has the repo delta they use. There the event
-  follower is still running, which neither check depends on.
+  `01_new_restore`, which has the repo delta they use. There the background
+  process is still running, which neither check depends on.
 - **"no agents file starts a real agent" and "no real agent runs in a test
   folder"** run at the end of every script, on that script's agents files and
   folder, instead of once at the end. A full run counts them 18 times each,
-  so it reports 294 checks for e2e.zsh's 260.
+  so it reports 297 checks: e2e.zsh's 260, plus the 3 added since the port
+  (see below).
 - **Process kills are scoped.** e2e.zsh's `pkill -f '(claude|fx) -e sleep'`
   and `kill $(<…pid)` act on any matching process on the machine;
   `pkill-here` and `kill-pidfile` act only on processes that name the
@@ -90,6 +91,37 @@ None of these weakens a check.
 - **The settings of the person running the suite** (`TINYARMS_*`, `WS_*`,
   `CLAUDE_CONFIG_DIR`, `FX_HOME`, `GIT_CONFIG_*`) are dropped from the
   environment; e2e.zsh inherited them.
+
+## Since the port: one event-driven background process
+
+The event follower (`tinyarms events`, which ran `rex do events.lua`) is
+gone. The background process (`tinyarms watch`) now follows Rex's events
+over its socket itself, and file changes in the workspaces folder through
+FSEvents, and runs its slow round every five minutes instead of every
+minute. The scripts changed only where they start or stop background jobs,
+and where activity is now seen as it happens:
+
+- **`bg events $W events` became `bg watch $W watch`** in `01_new_restore`,
+  `14_close_tabs`, `19_agent_picker`, `20_branch_switch` and
+  `21_agent_exits`, and `kill-bg events` became `kill-bg watch`: the
+  background process is what follows close events now.
+- **The `pkill-here '…events.lua'` lines are gone** (`01_new_restore`,
+  `17_fail_safe`, `31_stale_pid_file`): no follower is started to stop.
+- **Section 18** used to stop the follower that `watch` started, and wait
+  for a round (every 2 seconds) to archive a tab closed meanwhile. `watch`
+  can't run without following events now, so the tab closes while no
+  background process runs, and the first round of the one started after it
+  archives the tab: still a closed tab handled by a round alone, without its
+  close event.
+- **Section 33's "a finished turn clears it"** used to report only `done`
+  and run `refresh`, which counted `done` because a short turn could start
+  and finish between two checks. The background process sees the `working`
+  report as it happens, so `done` no longer counts: the check now reports a
+  short turn (`working`, then `done`) with `watch` running. A new check
+  before it ("done alone doesn't clear it") keeps `done` from counting, and
+  two after it bring the clock back and check that a file written in the
+  workspace clears it ("a changed file clears it"), since a changed file is
+  now an FSEvents event instead of a scan.
 
 ## Every check
 
@@ -218,7 +250,7 @@ Line is the check's line in `tests/e2e.zsh`; section is its numbered section.
 | 389 | 17 | clean, idle, gone: archived | `17_fail_safe.txtar:39` |
 | 390 | 17 | open tab still untouched | `17_fail_safe.txtar:40` |
 | 393 | 17 | close guard refuses when git fails | `17_fail_safe.txtar:43` |
-| 400 | 18 | watcher alone archives a closed tab | `17_fail_safe.txtar:53` |
+| 400 | 18 | watcher alone archives a closed tab | `17_fail_safe.txtar:52` |
 | 417 | 19 | New asks which agent | `19_agent_picker.txtar:25` |
 | 418 | 19 | and lists the configured ones | `19_agent_picker.txtar:26` |
 | 420 | 19 | the first is the default | `19_agent_picker.txtar:28` |
@@ -326,7 +358,10 @@ Line is the check's line in `tests/e2e.zsh`; section is its numbered section.
 | 806 | 33 | an idle agent leaves the clock | `33_idle_clock.txtar:33` |
 | 811 | 33 | Claude opening a session doesn't clear it | `33_idle_clock.txtar:40` |
 | 814 | 33 | a new Claude message clears it | `33_idle_clock.txtar:44` |
-| 817 | 33 | a finished turn clears it | `33_idle_clock.txtar:50` |
+| 817 | 33 | a finished turn clears it | `33_idle_clock.txtar:56` |
+| new | 33 | done alone doesn't clear it | `33_idle_clock.txtar:48` |
+| new | 33 | the clock comes back | `33_idle_clock.txtar:60` |
+| new | 33 | a changed file clears it | `33_idle_clock.txtar:65` |
 | 828 | 34 | the prompt is the agent's one argument | `34_prompt.txtar:14` |
 | 829 | 34 | and arrives exactly as given | `34_prompt.txtar:15` |
 | 831 | 34 | an existing workspace refuses a prompt | `34_prompt.txtar:17` |
@@ -356,4 +391,4 @@ Line is the check's line in `tests/e2e.zsh`; section is its numbered section.
 | 928 | 35 | turning it off stops the process | `35_subagents.txtar:87` |
 | 935 | end | no agents file starts a real agent | end of every script |
 | 938 | end | no real agent runs in a test folder | end of every script |
-| 946 | end | cleanup closed all repo sessions | `01_new_restore.txtar:299` |
+| 946 | end | cleanup closed all repo sessions | `01_new_restore.txtar:298` |

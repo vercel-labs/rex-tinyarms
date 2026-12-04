@@ -1,13 +1,13 @@
 # Section 19 of e2e.zsh: picking the agent at New, and Restore bringing it
 # back. A stand-in "claude" records the arguments it was started with. In
 # e2e.zsh an event follower runs here (section 18's watcher started it
-# again), so this script starts one too; beta is in the picker, as there.
+# again), so this script starts the background process; beta is in the picker.
 
 mkdir $T/src
 write $T/agents.conf 'Shell | zsh | | '
 mkrepo beta
 ta repo add $T/src/beta
-bg events $W events
+bg watch $W watch
 
 stub $T/agentbin/claude
 expand $T/agents-two.conf

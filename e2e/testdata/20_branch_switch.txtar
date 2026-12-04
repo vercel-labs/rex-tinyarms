@@ -1,10 +1,10 @@
 # Section 20 of e2e.zsh: agents switch branches. The PR badge, Archive and
 # Restore follow the folder's current branch, not the name given at New. An
-# event follower runs here in e2e.zsh, so this script starts one too.
+# event follower runs here in e2e.zsh; this script starts the background process.
 
 mkdir $T/src
 write $T/agents.conf 'Shell | zsh | | '
-bg events $W events
+bg watch $W watch
 
 mkrepo theta
 ta repo add $T/src/theta

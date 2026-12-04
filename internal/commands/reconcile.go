@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/vercel-labs/rex-tinyarms/internal/epoch"
@@ -22,7 +21,7 @@ import (
 // A workspace tab closed outside Archive (the tab's close button, Close
 // Session, Claude exiting) is archived if it has no unsaved work, and
 // otherwise marked "closed" so Restore can reopen it as it was. Runs on
-// Rex's close events and on every watcher round.
+// Rex's close events and on every slow round.
 
 // Reconcile handles closed workspace tabs, one round at a time.
 func (a *App) Reconcile() { a.reconcile(a.readTabs()) }
@@ -256,68 +255,4 @@ func (a *App) CheckClose(args []string) Status {
 		return Status{}
 	}
 	return Status{}
-}
-
-// eventsLua follows Rex's events. Snapshots wait a few seconds, so a burst
-// of layout changes (every pane focused, split or closed) makes one.
-const eventsLua = `local function reconcile()
-  rex.exec.start({ "%[1]s", "reconcile" }, { detach = true, stdout = false, stderr = false })
-end
-local pending = nil
-local function snapshot()
-  if pending then return end
-  pending = rex.after(5, function()
-    pending = nil
-    rex.exec.start({ "%[1]s", "snapshot" }, { detach = true, stdout = false, stderr = false })
-  end)
-end
-rex.on("window_closed", reconcile)
-rex.on("session_destroyed", reconcile)
--- Save when the layout changes; an agent started in a pane is picked up by
--- the watcher's once-a-minute save. Not on session_destroyed: a server shutting
--- down could otherwise save an empty list over a good one.
-for _, ev in ipairs({ "session_view_changed", "session_label_changed", "window_label_changed",
-                      "session_created" }) do
-  rex.on(ev, snapshot)
-end
-`
-
-// Events follows Rex's events and reconciles whenever a tab or session
-// closes. One instance.
-func (a *App) Events() Status {
-	l, ok := a.onlyOne("events")
-	if !ok {
-		return Status{}
-	}
-	pid := fmt.Sprint(os.Getpid())
-	if err := writeLine(a.state+"/events.pid", pid); err != nil { // for install.sh and uninstall.sh to stop it
-		return failure(err)
-	}
-	script := a.state + "/events.lua"
-	if err := os.WriteFile(script, []byte(fmt.Sprintf(eventsLua, a.self)), 0o644); err != nil {
-		return failure(err)
-	}
-	logFile := a.state + "/events.log"
-	if err := appendLine(logFile, epoch.Now()+" starting (pid "+pid+")"); err != nil {
-		return failure(err)
-	}
-	// Become rex do, so the pid in events.pid is the process to stop. The
-	// lock goes along.
-	bin, err := exec.LookPath(rex.Bin())
-	if err != nil {
-		return failure(err)
-	}
-	logf, err := os.OpenFile(logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
-	if err != nil {
-		return failure(err)
-	}
-	if err := l.KeepAcrossExec(); err != nil {
-		return failure(err)
-	}
-	for _, fd := range []int{1, 2} {
-		if err := syscall.Dup2(int(logf.Fd()), fd); err != nil {
-			return failure(err)
-		}
-	}
-	return failure(syscall.Exec(bin, []string{rex.Bin(), "--autostart=false", "do", script, "--all"}, os.Environ()))
 }

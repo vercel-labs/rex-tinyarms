@@ -150,12 +150,12 @@ rex config check "$INIT" >/dev/null || fail "rex config check failed for $INIT; 
 # Stop the background processes, so the reload below starts them on this
 # code. Only after the check: a broken config must not leave them stopped.
 state=${TINYARMS_HOME:-$HOME/rex-workspaces}/.tinyarms
-for p in watch events subagents; do   # not a revive prompt: it may be waiting on you
+for p in watch subagents; do   # not a revive prompt: it may be waiting on you
   [[ -f $state/$p.pid ]] || continue
-  pid=$(<$state/$p.pid) what="tinyarms $p"
-  [[ $p == events ]] && what="do $state/events.lua"
-  if [[ $(ps -o command= -p "$pid" 2>/dev/null) == *"$what"* ]]; then kill "$pid" 2>/dev/null || true; fi
+  pid=$(<$state/$p.pid)
+  if [[ $(ps -o command= -p "$pid" 2>/dev/null) == *"tinyarms $p"* ]]; then kill "$pid" 2>/dev/null || true; fi
 done
+pkill -f "do $state/events.lua" 2>/dev/null || true   # earlier versions' event follower
 
 if (( reload )); then
   rex config reload >/dev/null && say "Reloaded Rex's config."

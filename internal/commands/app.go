@@ -161,8 +161,7 @@ func (a *App) readLine() (string, bool) {
 // ---------- locks ----------
 
 // onlyOne makes this process the only copy of a background job: it holds
-// NAME.lock until it ends, including across exec. false if another copy
-// holds it. The kernel drops the lock however the holder ends, so it never
+// NAME.lock until it ends. false if another copy holds it. The kernel drops the lock however the holder ends, so it never
 // goes stale.
 func (a *App) onlyOne(name string) (*lock.Lock, bool) {
 	l, ok, err := lock.Try(a.state + "/" + name + ".lock")

@@ -8,8 +8,8 @@ mkdir $T/src
 # One agent: New skips the picker.
 write $T/agents.conf 'Shell | zsh | | '
 mkrepo alpha beta gamma
-# Follow Rex's close events, as workspaces.lua does.
-bg events $W events
+# Follow Rex's close events, as the background process does.
+bg watch $W watch
 
 # 1. Empty picker: type a folder path, then a name with spaces and capitals.
 ui t1 $T new
@@ -294,6 +294,5 @@ check 'no real agent runs in a test folder' no-real-agents
 # Clean up: archive everything, close test sessions.
 archive-all
 kill-test-sessions
-kill-bg events
-pkill-here 'do '${T@R}'/ws/\.tinyarms/events\.lua'
+kill-bg watch
 check 'cleanup closed all repo sessions' ! session-alive $ALPHA && ! session-alive $BETA && ! session-alive $LEGACY

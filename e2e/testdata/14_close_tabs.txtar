@@ -1,9 +1,9 @@
 # Sections 14-16 of e2e.zsh, which share the repo eps: closing workspace
-# tabs outside Archive, with the event follower running as in e2e.zsh.
+# tabs outside Archive, with the background process following Rex's events.
 
 mkdir $T/src
 write $T/agents.conf 'Shell | zsh | | '
-bg events $W events
+bg watch $W watch
 
 # 14. Closing tabs outside Archive (the tab's close button, Claude exiting).
 mkrepo eps

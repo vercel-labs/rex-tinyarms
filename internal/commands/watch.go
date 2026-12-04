@@ -1,0 +1,519 @@
+package commands
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/vercel-labs/rex-tinyarms/internal/claude"
+	"github.com/vercel-labs/rex-tinyarms/internal/epoch"
+	"github.com/vercel-labs/rex-tinyarms/internal/fsevents"
+	"github.com/vercel-labs/rex-tinyarms/internal/git"
+	"github.com/vercel-labs/rex-tinyarms/internal/records"
+	"github.com/vercel-labs/rex-tinyarms/internal/rex"
+)
+
+// ---------- the background process ----------
+// watch follows Rex's events over its socket, and file changes in the
+// workspaces folder, and acts on each as it comes:
+//
+//   - a tab or session closed: reconcile, which checks again a few seconds
+//     later before it acts
+//   - a tab renamed: the workspace takes the name
+//   - an agent reporting work, or a file changing in a workspace: that's
+//     activity, and a tab whose label ends in a clock loses it
+//   - the layout changing: the snapshot is saved, a few seconds after the
+//     last change
+//
+// A slow round, every few minutes, does what no event announces: PR badges,
+// commits, Claude transcripts, ready checkouts, and anything missed. After
+// connecting, or reconnecting to a server that restarted, it reads
+// everything again and runs a round at once.
+
+// roundEvery is how often the slow round runs.
+func roundEvery() time.Duration { return seconds("TINYARMS_REFRESH_SECONDS", 300) }
+
+// watcher is what the background process keeps in memory.
+type watcher struct {
+	*App
+	badges    badges
+	views     map[string]rex.View // by session: the last view read, for sessions holding workspaces
+	activity  map[string]int64    // by workspace folder: the newest activity seen, in epoch seconds
+	recs      []*records.Record   // the active workspaces, read again when the state folder changes
+	real      []string            // their folders, symlinks resolved, as file changes name them
+	recsAt    time.Time           // the state folder's time when recs were read
+	snapDue   <-chan time.Time    // when the snapshot is to be saved, after layout changes
+	staleDays float64
+}
+
+func (a *App) newWatcher() *watcher {
+	staleDays, err := strconv.ParseFloat(os.Getenv("TINYARMS_STALE_DAYS"), 64)
+	if err != nil {
+		staleDays = 3
+	}
+	return &watcher{App: a, badges: badges{}, views: map[string]rex.View{}, activity: map[string]int64{}, staleDays: staleDays}
+}
+
+// Watch is the background process. One instance.
+func (a *App) Watch() Status {
+	if _, ok := a.onlyOne("watch"); !ok {
+		return Status{}
+	}
+	pidfile := a.state + "/watch.pid"
+	pid := fmt.Sprint(os.Getpid())
+	if err := writeLine(pidfile, pid); err != nil {
+		return failure(err)
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		<-sigs
+		if readTrim(pidfile) == pid {
+			os.Remove(pidfile) // exiting either way
+		}
+		os.Exit(1)
+	}()
+	w := a.newWatcher()
+	files, ok := fsevents.Follow(a.ws, 5)
+	if !ok {
+		a.logf("can't follow file changes in %s; changed files won't count as activity", a.ws)
+	}
+	base, away := a.rex, false
+	for {
+		c, ok := rex.Dial(true)
+		if !ok {
+			if !away {
+				a.logf("Rex isn't answering; waiting for it")
+				away = true
+			}
+			w.wait(files, 5*time.Second)
+			continue
+		}
+		away = false
+		w.rex = base.Over(c)
+		w.follow(c, files)
+		c.Close()
+	}
+}
+
+// wait notes file changes for d, while there's no server to tell.
+func (w *watcher) wait(files <-chan []string, d time.Duration) {
+	end := time.After(d)
+	for {
+		select {
+		case b := <-files:
+			w.filesChanged(b, false)
+		case <-end:
+			return
+		}
+	}
+}
+
+// follow handles c's events until the connection ends. Everything Rex said
+// before is read again: the server may have restarted meanwhile.
+func (w *watcher) follow(c *rex.Conn, files <-chan []string) {
+	w.views = map[string]rex.View{}
+	w.resync()
+	w.round()
+	tick := time.NewTicker(roundEvery())
+	defer tick.Stop()
+	for {
+		select {
+		case e, ok := <-c.Events:
+			if !ok {
+				return
+			}
+			w.handle(e)
+		case b := <-files:
+			w.filesChanged(b, true)
+		case <-tick.C:
+			w.round()
+		case <-w.snapDue:
+			w.snapDue = nil
+			w.saveSnapshot(w.readTabs())
+		}
+	}
+}
+
+// round is the slow round.
+func (w *watcher) round() {
+	t := w.readTabs()
+	w.reconcile(t)
+	w.pruneDeadRecords()
+	w.saveSnapshot(t)
+	w.relabelAll()
+	for _, r := range w.listRepos() {
+		if st := w.Spare([]string{r}); st.Msg != "" {
+			w.logf("ready checkout of %s: %s", r, st.Msg)
+		}
+	}
+}
+
+// Refresh keeps repo sessions labeled with the repo name, and workspace
+// tabs with "name · PR#123 open", once.
+func (a *App) Refresh() Status {
+	w := a.newWatcher()
+	w.resync()
+	w.relabelAll()
+	return Status{}
+}
+
+// handle acts on one of Rex's events. An event never decides on its own
+// that a tab is gone: reconcile asks Rex, twice.
+func (w *watcher) handle(e rex.Event) {
+	switch e.Type {
+	case "window_closed", "session_destroyed":
+		if e.Type == "session_destroyed" {
+			delete(w.views, e.Session)
+		}
+		w.reconcile(w.readTabs())
+	case "session_view_changed":
+		var v struct{ Revision int64 }
+		if v0, seen := w.views[e.Session]; seen && json.Unmarshal(e.Payload, &v) == nil && v.Revision > v0.Revision {
+			w.readView(e.Session)
+		}
+		w.snapshotSoon()
+	case "session_created":
+		w.snapshotSoon()
+	case "session_label_changed":
+		var v struct{ Label string }
+		if json.Unmarshal(e.Payload, &v) == nil {
+			w.labelRepoSessions([]rex.Session{{ID: e.Session, Label: v.Label}})
+		}
+		w.snapshotSoon()
+	case "window_label_changed":
+		var v struct {
+			WindowID string `json:"window_id"`
+		}
+		if json.Unmarshal(e.Payload, &v) == nil {
+			w.readView(e.Session)
+			if r := w.workspaceIn(e.Session, v.WindowID); r != nil {
+				w.relabel(r, false)
+			}
+		}
+		w.snapshotSoon()
+	case "event_dropped":
+		var v struct {
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(e.Payload, &v) == nil {
+			if _, seen := w.views[v.SessionID]; seen {
+				w.readView(v.SessionID)
+			}
+		}
+	case "block_event":
+		if e.Name == "program_status_changed" {
+			var v struct{ Record rex.Status }
+			if json.Unmarshal(e.Payload, &v) == nil {
+				w.agentReported(e.Session, e.Block, v.Record)
+			}
+		}
+	}
+}
+
+// snapshotSoon saves the snapshot 5 seconds from the first of a burst of
+// layout changes (every pane focused, split or closed): one save per burst.
+func (w *watcher) snapshotSoon() {
+	if w.snapDue == nil {
+		w.snapDue = time.After(5 * time.Second)
+	}
+}
+
+// ---- the model
+
+// workspaces are the active workspaces, read again only when a record has
+// been written since.
+func (w *watcher) workspaces() []*records.Record {
+	st, err := os.Stat(w.state)
+	if err != nil || !st.ModTime().Equal(w.recsAt) || w.recs == nil {
+		w.recs = w.active()
+		w.real = make([]string, len(w.recs))
+		for i, r := range w.recs {
+			w.real[i] = r.Str("path")
+			if p, err := filepath.EvalSymlinks(w.real[i]); err == nil {
+				w.real[i] = p
+			}
+		}
+		if err == nil {
+			w.recsAt = st.ModTime()
+		}
+	}
+	return w.recs
+}
+
+// readView reads a session's view again. If Rex can't answer, the old view
+// is dropped, to be read when next needed.
+func (w *watcher) readView(sid string) {
+	if v, ok := w.rex.SessionView(sid); ok {
+		w.views[sid] = v
+	} else {
+		delete(w.views, sid)
+	}
+}
+
+// window is a workspace's tab as Rex last showed it. ok is false if Rex
+// can't say or the tab isn't there.
+func (w *watcher) window(sid, wid string) (rex.Window, bool) {
+	if _, seen := w.views[sid]; !seen {
+		w.readView(sid)
+	}
+	return rex.FindWindow(w.views[sid].Windows, wid)
+}
+
+// workspaceIn is the workspace whose tab is wid, or nil.
+func (w *watcher) workspaceIn(sid, wid string) *records.Record {
+	for _, r := range w.workspaces() {
+		if r.Str("session_id") == sid && r.Str("window_id") == wid {
+			return r
+		}
+	}
+	return nil
+}
+
+// workspaceOfBlock is the workspace whose tab holds the pane, or nil. A pane
+// Rex hasn't shown yet in a workspace's session makes it read the view again.
+func (w *watcher) workspaceOfBlock(sid, bid string) *records.Record {
+	for again := false; ; again = true {
+		ours := false
+		for _, r := range w.workspaces() {
+			if r.Str("session_id") != sid {
+				continue
+			}
+			ours = true
+			if win, ok := w.window(sid, r.Str("window_id")); ok && slices.Contains(win.Blocks(), bid) {
+				return r
+			}
+		}
+		if !ours || again {
+			return nil
+		}
+		w.readView(sid)
+	}
+}
+
+// resync reads what can't be followed from where it was: each workspace
+// agent's state as Rex holds it now.
+func (w *watcher) resync() {
+	for _, r := range w.workspaces() {
+		sid := r.Str("session_id")
+		if win, ok := w.window(sid, r.Str("window_id")); ok {
+			w.noteActivity(r, agentActive(w.rex, sid, win.Blocks()))
+		}
+	}
+}
+
+// ---- activity
+
+// working is true for the states that mean an agent is doing something:
+// working, waiting on you, or failing. A resumed agent reports "idle" just
+// by starting, and "done" ends a turn whose "working" was seen already.
+func working(state string) bool { return state == "working" || state == "blocked" || state == "error" }
+
+// agentActive is when an agent in these panes last reported working, in
+// epoch seconds, as Rex holds it now; 0 if none did or Rex can't say.
+func agentActive(r *rex.Rex, sid string, blocks []string) int64 {
+	var newest int64
+	for _, b := range blocks {
+		states, _ := r.ProgramStatus(sid, b)
+		for _, s := range states {
+			if t, ok := epoch.Parse(s.UpdatedAt); ok && working(s.State) {
+				newest = max(newest, t)
+			}
+		}
+	}
+	return newest
+}
+
+// agentReported notes an agent's report as it happens.
+func (w *watcher) agentReported(sid, bid string, s rex.Status) {
+	t, ok := epoch.Parse(s.UpdatedAt)
+	if !ok || !working(s.State) {
+		return
+	}
+	if r := w.workspaceOfBlock(sid, bid); r != nil {
+		w.noteActivity(r, t)
+	}
+}
+
+// filesChanged notes the workspaces that file changes are in. With relabel,
+// a tab that ends in a clock loses it.
+func (w *watcher) filesChanged(paths []string, relabel bool) {
+	recs := w.workspaces()
+	now := time.Now().Unix()
+	for _, p := range paths {
+		if i, ok := workspaceOf(p, w.real, []string{w.state, w.spares}); ok {
+			if relabel {
+				w.noteActivity(recs[i], now)
+			} else {
+				w.activity[recs[i].Str("path")] = max(w.activity[recs[i].Str("path")], now)
+			}
+		}
+	}
+}
+
+// workspaceOf is the index of the folder in dirs that a changed path is in,
+// unless it's inside git's own files or one of the skipped folders. ok is
+// false if it's in none.
+func workspaceOf(p string, dirs, skip []string) (int, bool) {
+	in := func(dir string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
+	if strings.Contains(p+"/", "/.git/") {
+		return 0, false
+	}
+	for _, s := range skip {
+		if in(s) {
+			return 0, false
+		}
+	}
+	best, found := 0, false
+	for i, d := range dirs {
+		if in(d) && (!found || len(d) > len(dirs[best])) {
+			best, found = i, true
+		}
+	}
+	return best, found
+}
+
+// noteActivity remembers activity at t in a workspace. A tab that ends in a
+// clock and is no longer stale is relabeled at once.
+func (w *watcher) noteActivity(r *records.Record, t int64) {
+	dir := r.Str("path")
+	if t <= w.activity[dir] {
+		return
+	}
+	w.activity[dir] = t
+	if win, ok := w.window(r.Str("session_id"), r.Str("window_id")); ok && strings.HasSuffix(win.Label, " "+staleMark) && !w.stale(r) {
+		w.relabel(r, false)
+	}
+}
+
+// lastActive is a workspace's newest activity: seen by this process, kept
+// in its record (since Rex forgets agents' reports on restart), or its
+// creation or restore.
+func (w *watcher) lastActive(r *records.Record) (seen, saved int64) {
+	for _, k := range []string{"last_active", "created_at"} {
+		if t, ok := epoch.Parse(r.Str(k)); ok {
+			saved = max(saved, t)
+		}
+	}
+	return w.activity[r.Str("path")], saved
+}
+
+// stale is true when nothing has happened in a workspace for staleDays.
+func (w *watcher) stale(r *records.Record) bool {
+	seen, saved := w.lastActive(r)
+	return float64(time.Now().Unix()-max(seen, saved)) > w.staleDays*86400
+}
+
+// slowActivity notes what no event announces: the workspace's last commit,
+// and the last message in Claude Code's newest session transcript, for
+// agents that don't report to Rex.
+func (w *watcher) slowActivity(r *records.Record) {
+	dir := r.Str("path")
+	var t int64
+	if c, ok := git.LastCommit(dir); ok {
+		t = c
+	}
+	if tr, ok := claude.NewestTranscript(w.claude, dir); ok {
+		if m, ok := claude.LastMessage(tr); ok {
+			t = max(t, m)
+		}
+	}
+	w.activity[dir] = max(w.activity[dir], t)
+}
+
+// ---- labels
+
+// relabelAll labels repo sessions and every workspace tab, looking up PR
+// badges and slow activity first.
+func (w *watcher) relabelAll() {
+	w.migrate()
+	sessions, ok := w.rex.Sessions()
+	if !ok {
+		return
+	}
+	w.labelRepoSessions(sessions)
+	for _, r := range w.workspaces() {
+		if w.relabel(r, true) {
+			w.readView(r.Str("session_id"))
+		}
+	}
+}
+
+// labelRepoSessions puts back the repo name on any repo session among these
+// that lost it.
+func (w *watcher) labelRepoSessions(sessions []rex.Session) {
+	for _, repo := range w.listRepos() {
+		sid, label := readTrim(w.sessionFile(repo)), w.repoLabel(repo)
+		if sid == "" {
+			continue
+		}
+		for _, s := range sessions {
+			if s.ID == sid && s.Label != "" && s.Label != label {
+				w.rex.RenameSession(sid, label)
+			}
+		}
+	}
+}
+
+// relabel gives a workspace's tab the label it should have: "⎇ name", its
+// PR badge, and a clock if it's stale. With slow, its PR badge and slow
+// activity are looked up first; otherwise the tab keeps the badge it shows,
+// since only the slow round looks badges up.
+// A tab renamed in Rex keeps its new name as the workspace's display name;
+// tinyarms only adds the mark and the PR state around it. renamed is true
+// if the tab was relabeled.
+func (w *watcher) relabel(r *records.Record, slow bool) (renamed bool) {
+	sid, wid := r.Str("session_id"), r.Str("window_id")
+	win, ok := w.window(sid, wid)
+	current := win.Label
+	if !ok || current == "" {
+		return false // tab was closed outside tinyarms, or Rex can't say
+	}
+	dir := r.Str("path")
+	if slow {
+		commit, branch, _ := git.Head(dir)
+		if branch == "" {
+			branch = r.Str("branch")
+		}
+		w.badges.get(w.App, dir, branch, commit)
+		w.slowActivity(r)
+	}
+	display := r.Or("display", "name")
+	typed := strings.TrimSuffix(strings.TrimPrefix(current, tabMark+" "), " "+staleMark)
+	typed, badge, _ := strings.Cut(typed, " · ")
+	if typed != "" && typed != display {
+		display = typed
+		if err := records.Update(r.File, func(r *records.Record) { r.SetString("display", display) }); err != nil {
+			w.logf("%s: can't keep the tab's new name: %v", r.Str("name"), err)
+		}
+	}
+	if slow {
+		badge = w.badges[dir].text // otherwise the tab keeps the badge it shows
+	}
+	want := tabMark + " " + display
+	if badge != "" {
+		want += " · " + badge
+	}
+	if w.stale(r) {
+		want += " " + staleMark
+	}
+	renamed = current != want
+	if renamed {
+		w.rex.RenameWindow(sid, wid, want)
+	}
+	// Keep the newest activity in the record, once a round or when the label
+	// changed, so it outlives this process.
+	if seen, saved := w.lastActive(r); seen > saved && (slow || renamed) {
+		if err := records.Update(r.File, func(r *records.Record) { r.SetString("last_active", epoch.Format(seen)) }); err != nil {
+			w.logf("%s: can't note its last activity: %v", r.Str("name"), err)
+		}
+	}
+	return renamed
+}

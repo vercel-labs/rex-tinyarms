@@ -20,6 +20,9 @@ const (
 	noSession = `{"sessions":[{"session_id":"s9","label":"other"}]}`
 )
 
+// view is the stand-in's command line for a session's view.
+func view(sid string) string { return "api call -s " + sid + " session.view {}" }
+
 func noteServer(t *testing.T, a *App) {
 	t.Helper()
 	if err := writeLine(a.state+"/server.instance", "i1"); err != nil {
@@ -137,8 +140,8 @@ func TestCloseWorkspace(t *testing.T) {
 	}
 }
 
-// A refresh round asks Rex for the sessions once, each session's tabs once,
-// and each pane's status once.
+// A refresh asks Rex for the sessions once, each session's view once, and
+// each pane's status once.
 func TestRefreshAsksRexOncePerRound(t *testing.T) {
 	var windows []string
 	answers := map[string]string{ls: `{"sessions":[{"session_id":"s1","label":"alpha"}]}`}
@@ -150,13 +153,13 @@ func TestRefreshAsksRexOncePerRound(t *testing.T) {
 		windows = append(windows, fmt.Sprintf(`{"window_id":"w%d","label":"⎇ w%d","layers":[{"kind":"tiled","blocks":[{"block_id":"b%d"}]}]}`, i, i, i))
 		answers[fmt.Sprintf("block call -s s1 -b b%d program_status {}", i)] = `{"records":[{"state":"working","updated_at":"` + epoch.Now() + `"}]}`
 	}
-	answers["window ls -s s1 --json"] = `{"windows":[` + strings.Join(windows, ",") + `]}`
+	answers[view("s1")] = `{"revision":1,"windows":[` + strings.Join(windows, ",") + `]}`
 	a.Refresh()
 	if n := s.called(ls); n != 1 {
 		t.Errorf("rex ls ran %d times", n)
 	}
-	if n := s.called("window ls"); n != 1 {
-		t.Errorf("rex window ls ran %d times", n)
+	if n := s.called(view("s1")); n != 1 {
+		t.Errorf("session.view ran %d times", n)
 	}
 	if n := s.called("block call"); n != 3 {
 		t.Errorf("program_status ran %d times for 3 panes", n)

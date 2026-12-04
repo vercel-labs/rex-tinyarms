@@ -11,89 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vercel-labs/rex-tinyarms/internal/claude"
-	"github.com/vercel-labs/rex-tinyarms/internal/epoch"
 	"github.com/vercel-labs/rex-tinyarms/internal/git"
 	"github.com/vercel-labs/rex-tinyarms/internal/lock"
 	"github.com/vercel-labs/rex-tinyarms/internal/records"
 	"github.com/vercel-labs/rex-tinyarms/internal/rex"
 	"github.com/vercel-labs/rex-tinyarms/internal/run"
 )
-
-// agentActive is when an agent in these panes last reported a state to Rex
-// other than idle, in epoch seconds. A resumed agent reports "idle" just by
-// starting. Done counts because a short turn can start and finish between
-// two checks, leaving only done. A pane with a time that can't be read
-// counts as no activity.
-func agentActive(r *rex.Rex, sid string, blocks []string) int64 {
-	var newest int64
-	for _, b := range blocks {
-		states, ok := r.ProgramStatus(sid, b)
-		if !ok {
-			continue
-		}
-		var t int64
-		for _, s := range states {
-			if s.State == "idle" {
-				continue
-			}
-			e, ok := epoch.Parse(s.UpdatedAt)
-			if !ok {
-				t = 0
-				break
-			}
-			t = max(t, e)
-		}
-		newest = max(newest, t)
-	}
-	return newest
-}
-
-// stale is true when nothing has happened in a workspace for staleDays:
-// its agent working, finishing or asking for something (kept in the
-// record, since Rex forgets them on restart), its last Claude Code message,
-// its last commit, its changed files, its creation or restore. The cheap
-// checks come first, and the first recent one settles it.
-func (a *App) stale(r *records.Record, sid string, blocks []string, staleDays float64) bool {
-	now := time.Now().Unix()
-	recent := func(t int64) bool { return float64(now-t) <= staleDays*86400 }
-	var saved int64
-	for _, k := range []string{"last_active", "created_at"} {
-		if t, ok := epoch.Parse(r.Str(k)); ok {
-			saved = max(saved, t)
-		}
-	}
-	if agent := agentActive(a.rex, sid, blocks); agent > saved {
-		if err := records.Update(r.File, func(r *records.Record) { r.SetString("last_active", epoch.Format(agent)) }); err != nil {
-			a.logf("%s: can't note its last activity: %v", r.Str("name"), err)
-		}
-		saved = agent
-	}
-	if recent(saved) {
-		return false
-	}
-	dir := r.Str("path")
-	// Not every agent reports to Rex every time, so also: the last message
-	// in Claude Code's newest session transcript.
-	if tr, ok := claude.NewestTranscript(a.claude, dir); ok {
-		if t, ok := claude.LastMessage(tr); ok && recent(t) {
-			return false
-		}
-	}
-	if t, ok := git.LastCommit(dir); ok && recent(t) {
-		return false
-	}
-	changed, _ := git.Changed(dir) // a folder git can't read has no changed files
-	for i, c := range changed {
-		if i == 200 {
-			break
-		}
-		if st, err := os.Stat(filepath.Join(dir, c)); err == nil && recent(st.ModTime().Unix()) {
-			return false
-		}
-	}
-	return true
-}
 
 // prBadge is "PR#123 open" for the branch's pull request, or "".
 func (a *App) prBadge(dir, branch string) string {
@@ -140,74 +63,6 @@ func (b badges) get(a *App, dir, branch, commit string) string {
 	text := a.prBadge(dir, branch)
 	b[dir] = badge{branch, commit, text, time.Now()}
 	return text
-}
-
-// Refresh keeps repo sessions labeled with the repo name, and workspace
-// tabs with "name · PR#123 open".
-func (a *App) Refresh() Status {
-	a.refresh(badges{}, a.readTabs())
-	return Status{}
-}
-
-// refresh relabels, from what Rex said in t. b keeps the PR badges from the
-// last round.
-func (a *App) refresh(b badges, t *tabs) {
-	a.migrate()
-	sessions, ok := t.list()
-	if !ok {
-		return
-	}
-	for _, r := range a.listRepos() {
-		sid, label := readTrim(a.sessionFile(r)), a.repoLabel(r)
-		if sid == "" {
-			continue
-		}
-		for _, s := range sessions {
-			if s.ID == sid && s.Label != "" && s.Label != label {
-				a.rex.RenameSession(sid, label)
-			}
-		}
-	}
-	staleDays, err := strconv.ParseFloat(os.Getenv("TINYARMS_STALE_DAYS"), 64)
-	if err != nil {
-		staleDays = 3
-	}
-	for _, r := range a.active() {
-		sid, wid := r.Str("session_id"), r.Str("window_id")
-		windows, _ := t.of(sid)
-		w, _ := rex.FindWindow(windows, wid)
-		current := w.Label
-		if current == "" {
-			continue // tab was closed outside tinyarms
-		}
-		dir := r.Str("path")
-		commit, branch, _ := git.Head(dir)
-		if branch == "" {
-			branch = r.Str("branch")
-		}
-		badge := b.get(a, dir, branch, commit)
-		// A tab renamed in Rex keeps its new name as the workspace's display
-		// name; tinyarms only adds the mark and the PR state around it.
-		display := r.Or("display", "name")
-		typed := strings.TrimSuffix(strings.TrimPrefix(current, tabMark+" "), " "+staleMark)
-		typed, _, _ = strings.Cut(typed, " · ")
-		if typed != "" && typed != display {
-			display = typed
-			if err := records.Update(r.File, func(r *records.Record) { r.SetString("display", display) }); err != nil {
-				a.logf("%s: can't keep the tab's new name: %v", r.Str("name"), err)
-			}
-		}
-		want := tabMark + " " + display
-		if badge != "" {
-			want += " · " + badge
-		}
-		if a.stale(r, sid, w.Blocks(), staleDays) {
-			want += " " + staleMark
-		}
-		if current != want {
-			a.rex.RenameWindow(sid, wid, want)
-		}
-	}
 }
 
 // ---------- migrations ----------

@@ -30,12 +30,12 @@ Run several coding agents side by side in [Rex](https://www.superlogical.com/rex
 
 ## Install
 
-You need macOS, Rex, `git`, `fzf` and `lsof`, and [Go](https://go.dev/dl/) to build tinyarms. `gh` is needed for PR labels and for opening PRs, and the agents you want to use need to be on your PATH.
+You need macOS, Rex, `git`, `fzf` and `lsof`, and [Go](https://go.dev/dl/) with Xcode's command line tools (`xcode-select --install`) to build tinyarms. `gh` is needed for PR labels and for opening PRs, and the agents you want to use need to be on your PATH.
 
 ```sh
 git clone https://github.com/vercel-labs/rex-tinyarms ~/src/rex-tinyarms
 cd ~/src/rex-tinyarms
-./build.sh                  # builds dist/tinyarms; needs Go
+./build.sh                  # builds dist/tinyarms; needs Go and the command line tools
 ./install.sh                # add --guard-close to also protect cmd+w (see Closing tabs)
 tinyarms repo add ~/src/my-repo
 ```
@@ -86,8 +86,8 @@ Paste a PR URL into the repo picker (or at the name prompt, for that repo), or p
 
 ### Tabs
 
-- **Labels:** workspace tabs read `⎇ name · PR#123 open`. The PR state is looked up for the branch the folder is on now, so it follows agents that switch branches. Labels refresh about once a minute; the PR state is looked up again when the folder's branch or latest commit changes, and otherwise every five minutes (a merged PR, only after a change).
-- **Old tabs:** a tab with no activity for 3 days ends in 🕒, after the PR state. Activity is the agent working, finishing a turn or waiting on you (as it reports to Rex), a new message in Claude Code's session transcript, a commit, or a changed file. Set `stale_days` in `settings.lua` to change the 3.
+- **Labels:** workspace tabs read `⎇ name · PR#123 open`. The PR state is looked up for the branch the folder is on now, so it follows agents that switch branches. A tab you rename, or one that turns active again, is relabeled within seconds; the rest is checked every five minutes, when the PR state is looked up again if the folder's branch or latest commit changed, or five minutes have passed (a merged PR, only after a change).
+- **Old tabs:** a tab with no activity for 3 days ends in 🕒, after the PR state. Activity is the agent working or waiting on you (as it reports to Rex, seen as it happens), a file changing in the workspace folder (outside `.git`), a new message in Claude Code's session transcript, or a commit. Agent reports and file changes clear the 🕒 within seconds; transcripts and commits are checked every five minutes. Set `stale_days` in `settings.lua` to change the 3.
 - **Renaming:** rename a workspace tab in Rex as usual. tinyarms keeps your name as the workspace's display name and adds the ⎇ and PR state around it. Restore and `tinyarms list` use it too.
 - **Tabs stay open:** if the agent exits (Ctrl-C, `/exit`, a crash), the tab drops into a shell in the workspace folder. Only you close it.
 - **Go to New Workspace** (ctrl+cmd+g) jumps to the tab last opened by New or Restore. Rex doesn't let tinyarms switch tabs on its own without Remote Control, so this takes one key press.
@@ -118,7 +118,7 @@ The first agent is the default. With only one agent listed, New skips the questi
 
 ## Agents resume after a restart
 
-Rex brings your sessions, tabs and panes back after a reboot or server restart, in their folders, but every pane comes back as a plain shell. tinyarms remembers which panes were running an agent, and which session each was running. It saves that a few seconds after the layout changes (once for a burst of changes) and once a minute; a pane that doesn't answer keeps what was saved for it before.
+Rex brings your sessions, tabs and panes back after a reboot or server restart, in their folders, but every pane comes back as a plain shell. tinyarms remembers which panes were running an agent, and which session each was running. It saves that a few seconds after the layout changes (once for a burst of changes) and every five minutes; a pane that doesn't answer keeps what was saved for it before.
 
 After a restart, a popup lists those panes and asks whether to resume them. It marks itself as waiting for you, so it shows in the Activity sidebar and as a notification, whichever session it opened in. tinyarms types the agent's resume command into a pane, or its continue command when no session id is known, only if the pane is in the same folder as before and sitting at a shell. A session with a known id is resumed in one pane only; panes without one each continue their own folder's latest session. If you answer No, `tinyarms revive` resumes them later; it also tries again any pane Rex didn't take the resume command for. If the server restarts again before you answer, the newer list replaces the older one.
 
@@ -175,7 +175,8 @@ This stops the background processes, removes the `init.lua` line, the links and 
 - Files your repo's `.gitignore` excludes, such as `.env` files, don't count as unsaved work, so Archive and closed-tab handling delete them along with the folder.
 - Rex can't intercept a tab's close button, so those closes are handled after the fact, as described above.
 - `rex config check` runs `init.lua`, which starts tinyarms's background processes if they aren't already running.
-- Background processes never start the Rex server themselves; while it's down, they wait.
+- Background processes never start the Rex server themselves; while it's down, they wait, and they read everything again when it's back.
+- The background process follows Rex's events over its socket and file changes through macOS FSEvents, so building it needs Xcode's command line tools (cgo).
 
 ## Test
 

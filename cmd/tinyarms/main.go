@@ -40,7 +40,7 @@ func dispatch(args []string) commands.Status {
 	}
 	var background bool
 	switch cmd {
-	case "watch", "events", "reconcile", "snapshot", "refresh", "spare", "start", "revive-prompt", "subagents", "subagent-view":
+	case "watch", "reconcile", "snapshot", "refresh", "spare", "start", "revive-prompt", "subagents", "subagent-view":
 		background = true
 	}
 	app, err := commands.Load(background)
@@ -72,8 +72,6 @@ func dispatch(args []string) commands.Status {
 		app.Reconcile()
 	case "check-close":
 		return app.CheckClose(args)
-	case "events":
-		return app.Events()
 	case "watch":
 		return app.Watch()
 	case "start":

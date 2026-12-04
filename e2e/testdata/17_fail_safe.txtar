@@ -1,7 +1,7 @@
 # Sections 17 and 18 of e2e.zsh, which share the repo zeta: any doubt keeps
 # the folder, and the watcher alone archives a closed tab. e2e.zsh stops its
 # event follower here, so only the reconcile runs below act; this script
-# never starts one.
+# starts no background process before section 18.
 
 mkdir $T/src
 write $T/agents.conf 'Shell | zsh | | '
@@ -42,13 +42,12 @@ write $T/ws/${KP}zeta/zkeep/x.txt x
 get ZKW ${KP}zeta--zkeep window_id
 check 'close guard refuses when git fails' ta-exit 3 TINYARMS_GIT=$T/stub/fail check-close $ZKW
 
-# 18. With no event follower, the watcher's rounds still archive a closed tab.
-bg watch TINYARMS_REFRESH_SECONDS=2 $W watch
-sleep 1
-# watch starts a follower; stop it
-pkill-here 'do '${T@R}'/ws/\.tinyarms/events\.lua'
+# 18. Without its close event, a closed tab is still archived by a round:
+# here the tab closes while no background process runs, so the event is
+# missed, and the background process's first round handles it.
 get Z4W ${KP}zeta--z4 window_id
 window-close $ZETA $Z4W
+bg watch $W watch
 wait-until 60 0.5 field ${KP}zeta--z4 status archived
 check 'watcher alone archives a closed tab' field ${KP}zeta--z4 status archived
 kill-bg watch

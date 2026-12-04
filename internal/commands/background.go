@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -31,49 +30,12 @@ func (a *App) Start() Status {
 		run.Detach(a.self, "revive-prompt")
 	}
 	run.Detach(a.self, "watch")
-	run.Detach(a.self, "events")
 	if os.Getenv("TINYARMS_SUBAGENTS") == "1" {
 		run.Detach(a.self, "subagents")
 	} else {
 		a.stopSubagents()
 	}
 	return Status{}
-}
-
-// Watch runs every round of background upkeep, once a minute. One instance.
-func (a *App) Watch() Status {
-	if _, ok := a.onlyOne("watch"); !ok {
-		return Status{}
-	}
-	pidfile := a.state + "/watch.pid"
-	pid := fmt.Sprint(os.Getpid())
-	if err := writeLine(pidfile, pid); err != nil {
-		return failure(err)
-	}
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	go func() {
-		<-sigs
-		if readTrim(pidfile) == pid {
-			os.Remove(pidfile) // exiting either way
-		}
-		os.Exit(1)
-	}()
-	b := badges{}
-	for {
-		run.Detach(a.self, "events") // a no-op if it's already running
-		t := a.readTabs()
-		a.reconcile(t)
-		a.pruneDeadRecords()
-		a.saveSnapshot(t)
-		a.refresh(b, t)
-		for _, r := range a.listRepos() {
-			if st := a.Spare([]string{r}); st.Msg != "" {
-				a.logf("ready checkout of %s: %s", r, st.Msg)
-			}
-		}
-		time.Sleep(seconds("TINYARMS_REFRESH_SECONDS", 60))
-	}
 }
 
 // ---- Subagents: each running Claude Code or fx subagent gets a minimized

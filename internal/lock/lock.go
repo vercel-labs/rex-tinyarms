@@ -49,14 +49,3 @@ func (l *Lock) Release() {
 	_ = syscall.Flock(int(l.f.Fd()), syscall.LOCK_UN)
 	l.f.Close()
 }
-
-// KeepAcrossExec makes the lock outlive an exec of this process: the new
-// program inherits a copy of the descriptor (dup clears close-on-exec), and
-// with it the lock. A flock is shared by every process holding the
-// descriptor, but the program events execs (rex do) starts its commands
-// without it: checked with lsof on a command started by rex.exec.start, Rex
-// 2026-12-03.
-func (l *Lock) KeepAcrossExec() error {
-	_, err := syscall.Dup(int(l.f.Fd()))
-	return err
-}
