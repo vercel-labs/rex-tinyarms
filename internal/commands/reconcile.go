@@ -123,7 +123,8 @@ func dirUse(dir string) string {
 
 // keepFolder decides what happens to the folder of a workspace whose tab
 // closed: it's kept (the workspace is "closed") unless nothing is using it
-// and it has no unsaved work, or it's gone already (then it's "archived").
+// and it has no unsaved work and no operation in progress, or it's gone
+// already (then it's "archived").
 func keepFolder(hasDir bool, use string, saved git.State) bool {
 	return hasDir && (use != "idle" || saved != git.Clean)
 }
@@ -202,15 +203,19 @@ func (a *App) tabClosed(r *records.Record) error {
 	if err := recordBranch(r); err != nil {
 		return fmt.Errorf("can't note its branch (%v)", err)
 	}
-	use, saved := "idle", git.Clean
+	use, work := "idle", git.Work{State: git.Clean}
 	hasDir := isDir(dir)
 	if hasDir {
-		use, saved = dirUse(dir), git.Saved(a.git, dir, r.Str("base")).State
+		use, work = dirUse(dir), git.Saved(a.git, dir, r.Str("base"))
 	}
 	now := epoch.Now()
-	if keepFolder(hasDir, use, saved) {
+	if keepFolder(hasDir, use, work.State) {
 		if err := records.Update(r.File, func(r *records.Record) { closedAt(r, "closed", now) }); err != nil {
 			return err
+		}
+		saved := string(work.State)
+		if work.Op != "" {
+			saved += ", " + work.Op + " in progress"
 		}
 		a.logf("%s: tab closed; folder kept (in use: %s, saved: %s)", name, use, saved)
 		info("closed " + name + " (folder kept)")
@@ -237,7 +242,8 @@ func closedAt(r *records.Record, status, at string) {
 	r.SetNull("window_id")
 }
 
-// CheckClose exits 3 if closing this tab would lose unsaved workspace work.
+// CheckClose exits 3 if closing this tab would lose unsaved workspace work
+// or an operation in progress.
 func (a *App) CheckClose(args []string) Status {
 	wid := ""
 	if len(args) > 0 {
@@ -247,7 +253,7 @@ func (a *App) CheckClose(args []string) Status {
 		if r.Str("window_id") != wid {
 			continue
 		}
-		// Refuse on any doubt: unsaved work, or git couldn't tell.
+		// Refuse on any doubt: unsaved work, an operation in progress, or git couldn't tell.
 		if dir := r.Str("path"); isDir(dir) && git.Saved(a.git, dir, r.Str("base")).State != git.Clean {
 			info(r.Str("name"))
 			return Status{Code: 3}

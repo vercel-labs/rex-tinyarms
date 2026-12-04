@@ -116,6 +116,33 @@ func TestReconcileKeepsUnsavedWork(t *testing.T) {
 	}
 }
 
+func TestClosingATabMidOperationKeepsTheFolder(t *testing.T) {
+	s := &standIn{answers: map[string]string{whoami: inst, ls: noSession}}
+	a := testApp(t, s)
+	noteServer(t, a)
+	repo := gitRepo(t)
+	r := workspace(t, a, repo, "picking", "s1", "w1")
+	dir := r.Str("path")
+	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "-b", "picking", dir, "origin/main").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	// Picking a commit the branch has already stops with nothing to commit:
+	// no changes, no unpushed commits.
+	if out, err := exec.Command("git", "-C", dir, "cherry-pick", "HEAD").CombinedOutput(); err == nil {
+		t.Fatalf("the cherry-pick didn't stop:\n%s", out)
+	}
+	if st := a.CheckClose([]string{"w1"}); st.Code != 3 {
+		t.Errorf("check-close mid-cherry-pick exits %d", st.Code)
+	}
+	a.Reconcile()
+	if got := status(t, r); got != "closed" || !isDir(dir) {
+		t.Errorf("mid-cherry-pick: status %s, folder kept %v", got, isDir(dir))
+	}
+	if l := logText(a); !strings.Contains(l, "picking: tab closed; folder kept (in use: idle, saved: unsaved, cherry-pick in progress)") {
+		t.Errorf("log:\n%s", l)
+	}
+}
+
 func TestCloseWorkspace(t *testing.T) {
 	for name, c := range map[string]struct {
 		answers map[string]string
