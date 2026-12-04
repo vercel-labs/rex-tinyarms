@@ -14,8 +14,8 @@
 -- Settings, all optional:
 --
 --   bin          path to the tinyarms CLI (default ~/.local/bin/tinyarms)
---   rex          path to the rex CLI, for popups, which Rex starts without it
---                on their PATH
+--   rex          path to the rex CLI, for processes Rex starts without it on
+--                their PATH
 --   home         where workspaces live (default $TINYARMS_HOME or ~/rex-workspaces)
 --   keys         true for the default shortcuts, false for none, or a table
 --                such as { new = "ctrl+cmd+n", jump = false } to change some
@@ -46,9 +46,10 @@ local function setup(opts)
   local home = os.getenv("HOME")
   local bin = opts.bin or (home .. "/.local/bin/tinyarms")
   local ws_home = opts.home or os.getenv("TINYARMS_HOME") or (home .. "/rex-workspaces")
-  -- The background process talks to Rex over its socket, so it needs no rex
-  -- path. Popups run commands that use the rex CLI.
-  local env = { TINYARMS_HOME = ws_home,
+  -- TINYARMS_REX_CLI is where the rex CLI is, for the commands that run it
+  -- (popups, and some steps of background processes). TINYARMS_REX would
+  -- name a stand-in for Rex, which turns the socket off.
+  local env = { TINYARMS_HOME = ws_home, TINYARMS_REX_CLI = opts.rex,
                 TINYARMS_STALE_DAYS = opts.stale_days and tostring(opts.stale_days),
                 TINYARMS_SUBAGENTS = opts.subagents and "1" or nil }
   local last_tab = ws_home .. "/.tinyarms/last-tab.json"
@@ -78,7 +79,7 @@ local function setup(opts)
           command = {
             "env",
             "TINYARMS_HOME=" .. ws_home,
-            "TINYARMS_REX=" .. (opts.rex or ""),
+            "TINYARMS_REX_CLI=" .. (opts.rex or ""),
             "WS_CWD=" .. cwd,
             "WS_WINDOW=" .. window_id,
             "WS_RESULT=" .. (result or ""),

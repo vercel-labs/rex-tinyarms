@@ -105,11 +105,17 @@ func Bin() string {
 	return "rex"
 }
 
-// FindOnPath puts the rex CLI on PATH if it isn't there. Processes Rex starts
-// from init.lua don't get it on their PATH, or every Rex query from the
-// background would fail.
+// FindOnPath puts the rex CLI on PATH if it isn't there: first the one
+// $TINYARMS_REX_CLI names (the config's rex setting), else one where Rex
+// installs it. Processes Rex starts from init.lua don't get it on their
+// PATH, or every rex command they run would fail. Unlike $TINYARMS_REX,
+// it's the real rex, so background processes still use the socket.
 func FindOnPath(home string) {
 	if os.Getenv("TINYARMS_REX") != "" {
+		return
+	}
+	if c := os.Getenv("TINYARMS_REX_CLI"); c != "" {
+		os.Setenv("PATH", filepath.Dir(c)+":"+os.Getenv("PATH"))
 		return
 	}
 	if _, err := exec.LookPath("rex"); err == nil {

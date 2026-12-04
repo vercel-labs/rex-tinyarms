@@ -329,3 +329,18 @@ func TestStandInNeverDials(t *testing.T) {
 		t.Error("without a stand-in, only a background Rex talks over the socket")
 	}
 }
+
+// The config's rex path reaches every process Rex starts, without
+// switching the socket off.
+func TestRexCLIGoesOnPath(t *testing.T) {
+	t.Setenv("TINYARMS_REX", "")
+	t.Setenv("TINYARMS_REX_CLI", "/opt/rex-cli/bin/rex")
+	t.Setenv("PATH", "/usr/bin:/bin")
+	FindOnPath(t.TempDir())
+	if p := os.Getenv("PATH"); p != "/opt/rex-cli/bin:/usr/bin:/bin" {
+		t.Errorf("PATH = %s", p)
+	}
+	if !New(true).OverSocket() {
+		t.Error("the rex path switched the socket off")
+	}
+}
