@@ -306,9 +306,6 @@ func PruneShown(repo string) bool { return Shown(repo, "worktree", "prune") }
 // MoveWorktree moves a worktree's folder.
 func MoveWorktree(repo, from, to string) bool { return quiet(repo, "worktree", "move", from, to) }
 
-// DeleteBranch deletes a branch New made moments ago.
-func DeleteBranch(repo, branch string) bool { return quiet(repo, "branch", "-D", branch) }
-
 // HasCommit is true if the folder has a commit checked out.
 func HasCommit(dir string) bool { return quiet(dir, "rev-parse", "--quiet", "--verify", "HEAD") }
 
