@@ -235,8 +235,9 @@ func (a *App) openBranchWorkspace(repo, branch, base, agentChoice, pr, prompt st
 	}
 	madeBranch := !git.HasBranch(repo, branch)
 
-	// If any step below fails or is interrupted, undo what's done so far, so a
-	// retry starts clean instead of tripping over a half-made workspace.
+	// If any step below fails or is interrupted, remove the folder, the tab
+	// and the record, so a retry doesn't trip over a half-made workspace. The
+	// branch stays: by then it can hold commits from the agent or the user.
 	sigs := make(chan os.Signal, 1)
 	a.critical.Store(true)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
@@ -298,16 +299,16 @@ func (a *App) openBranchWorkspace(repo, branch, base, agentChoice, pr, prompt st
 			warnf("tinyarms: %v", err)
 		}
 		undone := !exists(dir) || git.RemoveWorktree(repo, dir)
-		if madeBranch && git.HasBranch(repo, branch) && !git.DeleteBranch(repo, branch) {
-			undone = false
-		}
 		if !git.Prune(repo) {
 			undone = false
 		}
 		if undone {
 			warnf("tinyarms: undid the unfinished workspace '%s'", name)
 		} else {
-			warnf("tinyarms: couldn't fully undo the unfinished workspace '%s'; check %s and branch %s", name, a.tilde(dir), branch)
+			warnf("tinyarms: couldn't fully undo the unfinished workspace '%s'; check %s", name, a.tilde(dir))
+		}
+		if madeBranch && git.HasBranch(repo, branch) {
+			warnf("tinyarms: kept its branch %s", branch)
 		}
 		return Status{Code: code}
 	}

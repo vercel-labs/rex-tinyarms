@@ -123,6 +123,14 @@ and where activity is now seen as it happens:
   workspace clears it ("a changed file clears it"), since a changed file is
   now an FSEvents event instead of a scan.
 
+## Since the port: a failed New keeps its branch
+
+A New that fails or is interrupted removes its folder, tab and record, and
+keeps the branch it made: tinyarms never deletes a branch. In section 26,
+"no branch left" and "no branch left after Ctrl-C" became "the branch stays"
+and "the branch stays after Ctrl-C". The retry in "so a retry works" opens
+the kept branch.
+
 ## Every check
 
 Line is the check's line in `tests/e2e.zsh`; section is its numbered section.
@@ -321,12 +329,12 @@ Line is the check's line in `tests/e2e.zsh`; section is its numbered section.
 | 663 | 25 | and that is logged | `24_archive_refuses.txtar:47` |
 | 668 | 26 | a failed New undoes itself | `26_new_undoes.txtar:11` |
 | 669 | 26 | no folder left | `26_new_undoes.txtar:12` |
-| 670 | 26 | no branch left | `26_new_undoes.txtar:13` |
+| 670 | 26 | the branch stays | `26_new_undoes.txtar:13` |
 | 671 | 26 | no record left | `26_new_undoes.txtar:14` |
 | 673 | 26 | so a retry works | `26_new_undoes.txtar:16` |
 | 679 | 26 | Ctrl-C during New undoes it | `26_new_undoes.txtar:21` |
 | 680 | 26 | no folder left after Ctrl-C | `26_new_undoes.txtar:22` |
-| 681 | 26 | no branch left after Ctrl-C | `26_new_undoes.txtar:23` |
+| 681 | 26 | the branch stays after Ctrl-C | `26_new_undoes.txtar:23` |
 | 689 | 27 | background calls pass --autostart=false | `27_no_autostart.txtar:16` |
 | 692 | 27 | commands you run may start Rex | `27_no_autostart.txtar:19` |
 | 697 | 27 | no sessions at all: nothing closed | `27_no_autostart.txtar:24` |
