@@ -154,12 +154,21 @@ func (a *App) CloseGuard() Status {
 // exists: they can't be restored and only block their name. Logged like
 // every decision.
 func (a *App) pruneDeadRecords() {
+	branches := map[string]map[string]bool{} // each repo's, listed once
 	for _, r := range a.workspaces() {
 		if r.Str("status") != "archived" {
 			continue
 		}
 		repo, branch := r.Str("repo"), r.Str("branch")
-		if branch == "" || !isDir(repo) || git.HasBranch(repo, branch) {
+		if branch == "" || !isDir(repo) {
+			continue
+		}
+		have, listed := branches[repo]
+		if !listed {
+			have, _ = git.Branches(repo) // nil if git can't list them: then nothing is forgotten
+			branches[repo] = have
+		}
+		if have == nil || have[branch] {
 			continue
 		}
 		if err := records.Remove(r.File); err != nil {

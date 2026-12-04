@@ -64,6 +64,21 @@ func HasBranch(repo, branch string) bool {
 	return quiet(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 }
 
+// Branches lists the repo's local branches. ok is false if git can't.
+func Branches(repo string) (map[string]bool, bool) {
+	out, ok := output(repo, "for-each-ref", "--format=%(refname)", "refs/heads/")
+	if !ok {
+		return nil, false
+	}
+	have := map[string]bool{}
+	for _, ref := range strings.Split(out, "\n") {
+		if b, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+			have[b] = true
+		}
+	}
+	return have, true
+}
+
 // OnOrigin is true if origin has the branch.
 func OnOrigin(repo, branch string) bool {
 	return quiet(repo, "ls-remote", "--exit-code", "--heads", "origin", branch)

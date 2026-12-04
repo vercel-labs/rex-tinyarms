@@ -104,6 +104,12 @@ func TestInProgress(t *testing.T) {
 
 func TestDefaultBranchAndHolder(t *testing.T) {
 	r := repo(t)
+	if have, ok := Branches(r); !ok || len(have) != 1 || !have["main"] {
+		t.Errorf("Branches = %v, %v", have, ok)
+	}
+	if _, ok := Branches(t.TempDir()); ok {
+		t.Error("listed the branches of a folder outside any repo")
+	}
 	if b, ok := DefaultBranch(r); !ok || b != "main" {
 		t.Errorf("DefaultBranch = %q, %v", b, ok)
 	}
