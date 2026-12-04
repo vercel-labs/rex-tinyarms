@@ -92,8 +92,8 @@ local function setup(opts)
     name = "tinyarms_new",
     title = "New Workspace",
     description = "Open a git worktree on a new branch, an existing branch or a PR, running the agent you pick",
-    category = "Workspaces",
-    keywords = "worktree branch conductor",
+    category = "tinyarms",
+    keywords = "tinyarms worktree branch conductor",
     -- The popup records the tab it creates. The action returns at once
     -- because the app ignores the keyboard while an action runs; Go to New
     -- Workspace (ctrl+cmd+g) switches there.
@@ -104,8 +104,8 @@ local function setup(opts)
     name = "tinyarms_jump",
     title = "Go to New Workspace",
     description = "Switch to the workspace tab last created or restored",
-    category = "Workspaces",
-    keywords = "jump switch last new restored tab",
+    category = "tinyarms",
+    keywords = "tinyarms jump switch last new restored tab",
     run = function(ctx)
       local f = io.open(last_tab, "r")
       if not f then error("no workspace created yet", 0) end
@@ -120,8 +120,8 @@ local function setup(opts)
     name = "tinyarms_archive",
     title = "Archive Workspace",
     description = "Save unsaved work, remove this workspace's worktree, keep the branch",
-    category = "Workspaces",
-    keywords = "worktree close conductor",
+    category = "tinyarms",
+    keywords = "tinyarms worktree close conductor",
     run = function(ctx) popup(ctx, "archive") end,
   }
 
@@ -129,8 +129,8 @@ local function setup(opts)
     name = "tinyarms_restore",
     title = "Restore Workspace",
     description = "Bring back an archived workspace and resume its agent",
-    category = "Workspaces",
-    keywords = "worktree reopen conductor history",
+    category = "tinyarms",
+    keywords = "tinyarms worktree reopen conductor history",
     run = function(ctx) popup(ctx, "restore", last_tab) end,
   }
 
@@ -138,8 +138,8 @@ local function setup(opts)
     name = "tinyarms_add_repo",
     title = "Add Repo to Workspaces",
     description = "Add a repo folder to the New Workspace picker",
-    category = "Workspaces",
-    keywords = "worktree onboard register folder conductor",
+    category = "tinyarms",
+    keywords = "tinyarms worktree onboard register folder conductor",
     run = function(ctx) popup(ctx, "add-repo") end,
   }
 
@@ -182,7 +182,7 @@ local function setup(opts)
       name = "tinyarms_guard_close",
       title = "Close (Checking Workspaces)",
       description = "Close, but refuse to close a workspace tab that has unsaved work",
-      category = "Workspaces",
+      category = "tinyarms",
       args = { action = "string?" },
       run = function(ctx, args)
         local action = args.action or "client.close"
