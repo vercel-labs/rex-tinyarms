@@ -2,6 +2,7 @@ package commands
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -202,7 +203,8 @@ func TestCloseEventAsksRex(t *testing.T) {
 	}
 }
 
-// A file changing in a workspace is activity; git's own files aren't.
+// A file changing in a workspace is activity; git's own files and files
+// git ignores aren't.
 func TestFileChangesClearTheClock(t *testing.T) {
 	s := &standIn{answers: map[string]string{view("s1"): oneTab, "window rename -s s1 w1 ⎇ sleepy": ""}}
 	a := testApp(t, s)
@@ -211,10 +213,19 @@ func TestFileChangesClearTheClock(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	os.WriteFile(dir+"/.git/info/exclude", []byte("dist/\n.claude/\n"), 0o644)
 	w := a.newWatcher()
 	w.filesChanged([]string{dir + "/.git/index", a.state + "/x.json", a.spares + "/alpha"}, true)
 	if got := renamedTo(s); len(got) != 0 {
 		t.Errorf("git or tinyarms files relabeled the tab: %q", got)
+	}
+	w.filesChanged([]string{dir + "/dist/app.js", dir + "/.claude/scheduled_tasks.lock", dir}, true)
+	if got := renamedTo(s); len(got) != 0 {
+		t.Errorf("ignored files relabeled the tab: %q", got)
 	}
 	w.filesChanged([]string{dir + "/src"}, true)
 	if got := renamedTo(s); len(got) != 1 || got[0] != "⎇ sleepy" {

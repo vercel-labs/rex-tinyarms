@@ -3,6 +3,7 @@
 package git
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -180,6 +181,22 @@ func Changed(dir string) ([]string, bool) {
 		}
 	}
 	return files, true
+}
+
+// AnyUnignored says whether any of paths, relative to dir, is a file git
+// doesn't ignore. ok is false if git couldn't tell.
+func AnyUnignored(dir string, paths []string) (any, ok bool) {
+	c := cmd(dir, []string{"check-ignore", "-z", "--stdin"})
+	c.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
+	out, err := c.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return true, true // git ignores none of them
+	}
+	if err != nil {
+		return false, false
+	}
+	return strings.Count(string(out), "\x00") < len(paths), true
 }
 
 // A State says whether deleting a folder would lose work.

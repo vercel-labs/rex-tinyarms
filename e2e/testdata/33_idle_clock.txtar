@@ -60,6 +60,11 @@ ta refresh
 check 'the clock comes back' window-label $SLS $SLW '⎇ sleepy 🕒'
 bg watch $W watch
 sleep 2
+append $T/src/alpha/.git/info/exclude 'build/'
+mkdir $SL/build
+write $SL/build/out.txt built
+sleep 8
+check 'a file git ignores doesn''t clear it' window-label $SLS $SLW '⎇ sleepy 🕒'
 write $SL/notes.txt hello
 wait-until 30 0.5 window-label $SLS $SLW '⎇ sleepy'
 check 'a changed file clears it' window-label $SLS $SLW '⎇ sleepy'

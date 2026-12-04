@@ -24,7 +24,7 @@ static FSEventStreamRef follow(uintptr_t handle, const char *path, double latenc
 	CFRelease(p);
 	FSEventStreamContext ctx = {0, (void *)handle, NULL, NULL, NULL};
 	FSEventStreamRef s = FSEventStreamCreate(NULL, changed, &ctx, paths, kFSEventStreamEventIdSinceNow,
-	                                         latency, kFSEventStreamCreateFlagNone);
+	                                         latency, kFSEventStreamCreateFlagFileEvents);
 	CFRelease(paths);
 	if (s == NULL) return NULL;
 	FSEventStreamSetDispatchQueue(s, dispatch_queue_create("tinyarms.fsevents", NULL));
@@ -43,7 +43,7 @@ import (
 	"unsafe"
 )
 
-// Follow reports the folders under dir in which files change, from now on,
+// Follow reports the files and folders under dir that change, from now on,
 // in batches at most every latency seconds (FSEvents coalesces them). ok is
 // false if FSEvents can't follow dir. The stream runs until the process
 // ends.

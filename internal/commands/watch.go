@@ -344,21 +344,38 @@ func (w *watcher) agentReported(sid, bid string, s rex.Status) {
 	}
 }
 
-// filesChanged notes the workspaces that file changes are in. With relabel,
-// a tab that ends in a clock loses it.
+// filesChanged notes the workspaces that file changes are in, counting only
+// files git doesn't ignore: build output, dependencies and agents'
+// bookkeeping (such as .claude/scheduled_tasks.lock) aren't work. A
+// workspace with activity in the last freshFor seconds isn't checked again.
+// With relabel, a tab that ends in a clock loses it.
 func (w *watcher) filesChanged(paths []string, relabel bool) {
 	recs := w.activeCached()
 	now := time.Now().Unix()
+	changed := map[int][]string{}
 	for _, p := range paths {
-		if i, ok := workspaceOf(p, w.real); ok {
-			if relabel {
-				w.noteActivity(recs[i], now)
-			} else {
-				w.activity[recs[i].Str("path")] = max(w.activity[recs[i].Str("path")], now)
+		if i, ok := workspaceOf(p, w.real); ok && p != w.real[i] && now-w.activity[recs[i].Str("path")] >= freshFor {
+			rel := strings.TrimPrefix(p, w.real[i]+"/")
+			if !slices.Contains(changed[i], rel) {
+				changed[i] = append(changed[i], rel)
 			}
 		}
 	}
+	for i, rels := range changed {
+		if any, ok := git.AnyUnignored(w.real[i], rels); !ok || !any {
+			continue
+		}
+		if relabel {
+			w.noteActivity(recs[i], now)
+		} else {
+			w.activity[recs[i].Str("path")] = max(w.activity[recs[i].Str("path")], now)
+		}
+	}
 }
+
+// freshFor is how many seconds a workspace's activity stays fresh enough that
+// file changes in it aren't checked.
+const freshFor = 600
 
 // workspaceOf is the index of the folder in dirs that a changed path is in,
 // unless it's inside git's own files. ok is false if it's in none.

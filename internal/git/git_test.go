@@ -123,3 +123,23 @@ func TestDefaultBranchAndHolder(t *testing.T) {
 		t.Error("IsWorktree is wrong")
 	}
 }
+
+func TestAnyUnignored(t *testing.T) {
+	r := repo(t)
+	os.WriteFile(filepath.Join(r, ".gitignore"), []byte("dist/\n"), 0o644)
+	for _, c := range []struct {
+		paths []string
+		want  bool
+	}{
+		{[]string{"dist/app.js"}, false},
+		{[]string{"dist/app.js", "src/main.go"}, true},
+		{[]string{"src/main.go"}, true},
+	} {
+		if got, ok := AnyUnignored(r, c.paths); !ok || got != c.want {
+			t.Errorf("AnyUnignored(%q) = %v, %v", c.paths, got, ok)
+		}
+	}
+	if _, ok := AnyUnignored(t.TempDir(), []string{"x"}); ok {
+		t.Error("outside a repo, git could tell")
+	}
+}
