@@ -161,6 +161,17 @@ return {
 
 Environment variables: `TINYARMS_HOME` (where workspaces live), `TINYARMS_AGENTS_FILE` (another agents file), and, for `install.sh`, `TINYARMS_BIN_DIR` and Rex's own `REX_CONFIG`.
 
+## Change tinyarms while you use it
+
+tinyarms is small enough to change from inside itself. Add your clone as a repo and open a workspace in it with an agent:
+
+```sh
+tinyarms repo add ~/src/rex-tinyarms
+tinyarms new rex-tinyarms my-change --agent "Claude Code" --prompt "Make the New Workspace picker show each repo's branch"
+```
+
+The agent edits the code in that workspace, then runs `./build.sh && ./install.sh` there. `install.sh` points your install at the workspace's build, restarts the background processes on it and reloads Rex's config, so the change is live in the tabs around you within seconds, with no Rex restart. Try it, ask for the next change, and repeat. Changes that only touch `rex/tinyarms.lua` need just a config reload. When you're happy, the agent commits, and running `./install.sh` from your main clone goes back to it.
+
 ## Uninstall
 
 ```sh
