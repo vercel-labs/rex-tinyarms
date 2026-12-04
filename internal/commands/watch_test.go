@@ -243,7 +243,6 @@ func TestRefreshStale(t *testing.T) {
 
 func TestWorkspaceOf(t *testing.T) {
 	dirs := []string{"/ws/alpha/a", "/ws/alpha/ab", "/ws/alpha/a/nested"}
-	skip := []string{"/ws/.tinyarms", "/ws/.spares"}
 	for p, want := range map[string]int{
 		"/ws/alpha/a":              0,
 		"/ws/alpha/a/src/x.go":     0,
@@ -257,7 +256,7 @@ func TestWorkspaceOf(t *testing.T) {
 		"/ws/.spares/alpha/x":      -1,
 		"/elsewhere":               -1,
 	} {
-		i, ok := workspaceOf(p, dirs, skip)
+		i, ok := workspaceOf(p, dirs)
 		if !ok {
 			i = -1
 		}

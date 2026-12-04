@@ -224,9 +224,9 @@ func (w *watcher) snapshotSoon() {
 
 // ---- the model
 
-// workspaces are the active workspaces, read again only when a record has
-// been written since.
-func (w *watcher) workspaces() []*records.Record {
+// activeCached are the active workspaces, read again only when a record
+// has been written since.
+func (w *watcher) activeCached() []*records.Record {
 	st, err := os.Stat(w.state)
 	if err != nil || !st.ModTime().Equal(w.recsAt) || w.recs == nil {
 		w.recs = w.active()
@@ -265,7 +265,7 @@ func (w *watcher) window(sid, wid string) (rex.Window, bool) {
 
 // workspaceIn is the workspace whose tab is wid, or nil.
 func (w *watcher) workspaceIn(sid, wid string) *records.Record {
-	for _, r := range w.workspaces() {
+	for _, r := range w.activeCached() {
 		if r.Str("session_id") == sid && r.Str("window_id") == wid {
 			return r
 		}
@@ -278,7 +278,7 @@ func (w *watcher) workspaceIn(sid, wid string) *records.Record {
 func (w *watcher) workspaceOfBlock(sid, bid string) *records.Record {
 	for again := false; ; again = true {
 		ours := false
-		for _, r := range w.workspaces() {
+		for _, r := range w.activeCached() {
 			if r.Str("session_id") != sid {
 				continue
 			}
@@ -297,7 +297,7 @@ func (w *watcher) workspaceOfBlock(sid, bid string) *records.Record {
 // resync reads what can't be followed from where it was: each workspace
 // agent's state as Rex holds it now.
 func (w *watcher) resync() {
-	for _, r := range w.workspaces() {
+	for _, r := range w.activeCached() {
 		sid := r.Str("session_id")
 		if win, ok := w.window(sid, r.Str("window_id")); ok {
 			w.noteActivity(r, agentActive(w.rex, sid, win.Blocks()))
@@ -341,10 +341,10 @@ func (w *watcher) agentReported(sid, bid string, s rex.Status) {
 // filesChanged notes the workspaces that file changes are in. With relabel,
 // a tab that ends in a clock loses it.
 func (w *watcher) filesChanged(paths []string, relabel bool) {
-	recs := w.workspaces()
+	recs := w.activeCached()
 	now := time.Now().Unix()
 	for _, p := range paths {
-		if i, ok := workspaceOf(p, w.real, []string{w.state, w.spares}); ok {
+		if i, ok := workspaceOf(p, w.real); ok {
 			if relabel {
 				w.noteActivity(recs[i], now)
 			} else {
@@ -355,21 +355,14 @@ func (w *watcher) filesChanged(paths []string, relabel bool) {
 }
 
 // workspaceOf is the index of the folder in dirs that a changed path is in,
-// unless it's inside git's own files or one of the skipped folders. ok is
-// false if it's in none.
-func workspaceOf(p string, dirs, skip []string) (int, bool) {
-	in := func(dir string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
+// unless it's inside git's own files. ok is false if it's in none.
+func workspaceOf(p string, dirs []string) (int, bool) {
 	if strings.Contains(p+"/", "/.git/") {
 		return 0, false
 	}
-	for _, s := range skip {
-		if in(s) {
-			return 0, false
-		}
-	}
 	best, found := 0, false
 	for i, d := range dirs {
-		if in(d) && (!found || len(d) > len(dirs[best])) {
+		if (p == d || strings.HasPrefix(p, d+"/")) && (!found || len(d) > len(dirs[best])) {
 			best, found = i, true
 		}
 	}
@@ -435,7 +428,7 @@ func (w *watcher) relabelAll() {
 		return
 	}
 	w.labelRepoSessions(sessions)
-	for _, r := range w.workspaces() {
+	for _, r := range w.activeCached() {
 		if w.relabel(r, true) {
 			w.readView(r.Str("session_id"))
 		}
