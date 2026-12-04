@@ -225,3 +225,15 @@ func TestWorkspaceOf(t *testing.T) {
 		}
 	}
 }
+
+// A refresh interval that isn't positive is the default: a ticker can't
+// take it.
+func TestRoundEvery(t *testing.T) {
+	for v, want := range map[string]time.Duration{"": 300 * time.Second, "x": 300 * time.Second, "0": 300 * time.Second,
+		"-5": 300 * time.Second, "2": 2 * time.Second, "0.5": 500 * time.Millisecond} {
+		t.Setenv("TINYARMS_REFRESH_SECONDS", v)
+		if got := roundEvery(); got != want {
+			t.Errorf("TINYARMS_REFRESH_SECONDS=%q: %v; want %v", v, got, want)
+		}
+	}
+}

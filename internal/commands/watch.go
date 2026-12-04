@@ -36,8 +36,14 @@ import (
 // connecting, or reconnecting to a server that restarted, it reads
 // everything again and runs a round at once.
 
-// roundEvery is how often the slow round runs.
-func roundEvery() time.Duration { return seconds("TINYARMS_REFRESH_SECONDS", 300) }
+// roundEvery is how often the slow round runs: TINYARMS_REFRESH_SECONDS,
+// unless it isn't a positive number, else five minutes.
+func roundEvery() time.Duration {
+	if d := seconds("TINYARMS_REFRESH_SECONDS", 300); d > 0 {
+		return d
+	}
+	return 300 * time.Second
+}
 
 // watcher is what the background process keeps in memory.
 type watcher struct {
