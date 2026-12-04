@@ -1,5 +1,5 @@
 // Package run starts the external programs tinyarms drives (rex, git, gh,
-// fzf, lsof, ps).
+// lsof, ps).
 package run
 
 import (

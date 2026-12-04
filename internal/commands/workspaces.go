@@ -1,11 +1,12 @@
 package commands
 
 import (
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
+	fzf "github.com/junegunn/fzf/src"
 	"github.com/vercel-labs/rex-tinyarms/internal/records"
 )
 
@@ -88,26 +89,38 @@ func (a *App) findWS(want string) (*records.Record, Status) {
 	return nil, refuse("not inside a workspace; pass its name (see 'tinyarms list')")
 }
 
-// fzfPick shows a list with fzf: arrow keys, click to select, double-click
-// to pick, type to filter. Input is "label<TAB>value" lines. It returns what
-// was typed and the chosen value (empty if nothing matched). ok is false if
-// it was cancelled.
+// fzfPick shows a list with fzf, built in: arrow keys, click to select,
+// double-click to pick, type to filter. Input is "label<TAB>value" lines. It
+// returns what was typed and the chosen value (empty if nothing matched). ok
+// is false if it was cancelled or fzf couldn't run.
 func fzfPick(header, input string) (query, chosen string, ok bool) {
-	cmd := exec.Command("fzf", "--layout=reverse", "--height=~90%", "--info=inline-right",
-		"--header="+header, "--header-first", "--prompt=filter> ", "--pointer=▶",
+	opts, err := fzf.ParseOptions(true, []string{"--layout=reverse", "--height=~90%", "--info=inline-right",
+		"--header=" + header, "--header-first", "--prompt=filter> ", "--pointer=▶",
 		"--delimiter=\t", "--with-nth=1", "--no-sort", "--cycle",
-		"--print-query", "--bind", "enter:accept-or-print-query")
-	cmd.Stdin = strings.NewReader(input)
-	cmd.Stderr = os.Stderr
-	out, _ := cmd.Output() // fzf exits non-zero for "no match"; the output says what happened
-	text := strings.TrimRight(string(out), "\n")
-	if text == "" {
+		"--print-query", "--bind", "enter:accept-or-print-query"})
+	if err != nil { // only a bad $FZF_DEFAULT_OPTS
+		fmt.Fprintln(os.Stderr, err)
 		return "", "", false
 	}
-	query, rest, has := strings.Cut(text, "\n")
-	if has {
-		chosen = rest
-		if _, v, tab := strings.Cut(rest, "\t"); tab {
+	lines := strings.Split(strings.TrimSuffix(input, "\n"), "\n")
+	opts.Input = make(chan string, len(lines))
+	for _, l := range lines {
+		opts.Input <- l
+	}
+	close(opts.Input)
+	var out []string
+	opts.Printer = func(s string) { out = append(out, s) }
+	code, err := fzf.Run(opts)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	if code != fzf.ExitOk && code != fzf.ExitNoMatch || len(out) == 0 {
+		return "", "", false
+	}
+	query = out[0]
+	if len(out) > 1 {
+		chosen = out[1]
+		if _, v, tab := strings.Cut(chosen, "\t"); tab {
 			chosen = v
 		}
 	}

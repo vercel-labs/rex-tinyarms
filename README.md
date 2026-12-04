@@ -30,7 +30,7 @@ Run several coding agents side by side in [Rex](https://www.superlogical.com/rex
 
 ## Install
 
-You need macOS, Rex, `git`, `fzf` and `lsof`, and [Go](https://go.dev/dl/) with Xcode's command line tools (`xcode-select --install`) to build tinyarms. `gh` is needed for PR labels and for opening PRs, and the agents you want to use need to be on your PATH.
+You need macOS, Rex, `git` and `lsof`, and [Go](https://go.dev/dl/) with Xcode's command line tools (`xcode-select --install`) to build tinyarms. `gh` is needed for PR labels and for opening PRs, and the agents you want to use need to be on your PATH.
 
 ```sh
 git clone https://github.com/vercel-labs/rex-tinyarms ~/src/rex-tinyarms
