@@ -215,7 +215,7 @@ func (a *App) tabClosed(r *records.Record) error {
 		}
 		saved := string(work.State)
 		if work.Op != "" {
-			saved = work.Op + " in progress"
+			saved += ", " + work.Op + " in progress"
 		}
 		a.logf("%s: tab closed; folder kept (in use: %s, saved: %s)", name, use, saved)
 		info("closed " + name + " (folder kept)")

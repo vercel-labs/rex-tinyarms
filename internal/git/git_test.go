@@ -103,6 +103,9 @@ func TestInProgress(t *testing.T) {
 	if w := Saved("git", r, "main"); w.State != Unsaved || w.Op != "merge" || len(w.Changes) != 0 || w.Unpushed != 0 {
 		t.Errorf("merging, otherwise clean = %+v", w)
 	}
+	if w := Saved("git", r, "nope"); w.State != Unknown || w.Op != "merge" {
+		t.Errorf("merging, no origin/<base> = %+v", w)
+	}
 }
 
 func TestDefaultBranchAndHolder(t *testing.T) {

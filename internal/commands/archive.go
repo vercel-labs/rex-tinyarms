@@ -28,12 +28,12 @@ func recordBranch(r *records.Record) error {
 // be lost, and it has to be at rest. work is what removing it would lose.
 func archiveRefusal(name string, onBranch bool, work git.Work) string {
 	switch {
-	case work.State == git.Unknown:
-		return fmt.Sprintf("can't tell whether '%s' has unsaved work, because git failed; nothing was archived", name)
 	case work.Op != "":
 		return fmt.Sprintf("a %s is in progress in '%s'; finish or abort it first", work.Op, name)
 	case !onBranch:
 		return fmt.Sprintf("'%s' isn't on a branch (detached HEAD), so its commits would be lost; switch to a branch first, e.g. git switch -c NAME", name)
+	case work.State == git.Unknown:
+		return fmt.Sprintf("can't tell whether '%s' has unsaved work, because git failed; nothing was archived", name)
 	}
 	return ""
 }

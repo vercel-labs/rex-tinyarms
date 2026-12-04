@@ -220,18 +220,20 @@ type Work struct {
 // Saved says what deleting dir would lose. Uncommitted changes, unpushed
 // commits and an operation in progress count. Commits on a branch with no
 // upstream count against origin/<base>; when that's missing, there's nothing
-// to compare against, so it's Unknown. g is the git to run ($TINYARMS_GIT in
-// tests).
+// to compare against, so it's Unknown. An Unknown result still carries the
+// operation in progress when git could tell. g is the git to run
+// ($TINYARMS_GIT in tests).
 func Saved(g, dir, base string) Work {
-	unknown := Work{State: Unknown}
+	op, ok := InProgress(dir)
+	unknown := Work{State: Unknown, Op: op}
+	if !ok {
+		return unknown
+	}
 	status, ok := run.Output(exec.Command(g, "-C", dir, "status", "--porcelain"))
 	if !ok {
 		return unknown
 	}
-	var w Work
-	if w.Op, ok = InProgress(dir); !ok {
-		return unknown
-	}
+	w := Work{Op: op}
 	for _, l := range strings.Split(run.Trim(status), "\n") {
 		if l != "" {
 			w.Changes = append(w.Changes, l)
@@ -262,13 +264,19 @@ func Saved(g, dir, base string) Work {
 // cherry-pick, revert), or "". ok is false if git can't tell; its errors are
 // shown.
 func InProgress(dir string) (op string, ok bool) {
-	for _, m := range [][2]string{{"rebase-merge", "rebase"}, {"rebase-apply", "rebase"}, {"MERGE_HEAD", "merge"},
-		{"CHERRY_PICK_HEAD", "cherry-pick"}, {"REVERT_HEAD", "revert"}} {
-		marker, ok := outputShowingErrors(dir, "rev-parse", "--path-format=absolute", "--git-path", m[0])
-		if !ok {
-			return "", false
-		}
-		if _, err := os.Stat(marker); err == nil {
+	markers := [][2]string{{"rebase-merge", "rebase"}, {"rebase-apply", "rebase"}, {"MERGE_HEAD", "merge"},
+		{"CHERRY_PICK_HEAD", "cherry-pick"}, {"REVERT_HEAD", "revert"}}
+	args := []string{"rev-parse", "--path-format=absolute"}
+	for _, m := range markers {
+		args = append(args, "--git-path", m[0])
+	}
+	out, ok := outputShowingErrors(dir, args...)
+	paths := strings.Split(out, "\n")
+	if !ok || len(paths) != len(markers) {
+		return "", false
+	}
+	for i, m := range markers {
+		if _, err := os.Stat(paths[i]); err == nil {
 			return m[1], true
 		}
 	}

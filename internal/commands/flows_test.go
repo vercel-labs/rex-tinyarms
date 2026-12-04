@@ -126,12 +126,11 @@ func TestClosingATabMidOperationKeepsTheFolder(t *testing.T) {
 	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "-b", "picking", dir, "origin/main").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	// A cherry-pick stopped with nothing to commit: no changes, no unpushed commits.
-	marker, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-path", "CHERRY_PICK_HEAD").Output()
-	if err != nil {
-		t.Fatal(err)
+	// Picking a commit the branch has already stops with nothing to commit:
+	// no changes, no unpushed commits.
+	if out, err := exec.Command("git", "-C", dir, "cherry-pick", "HEAD").CombinedOutput(); err == nil {
+		t.Fatalf("the cherry-pick didn't stop:\n%s", out)
 	}
-	os.WriteFile(strings.TrimSpace(string(marker)), []byte("x\n"), 0o644)
 	if st := a.CheckClose([]string{"w1"}); st.Code != 3 {
 		t.Errorf("check-close mid-cherry-pick exits %d", st.Code)
 	}
@@ -139,7 +138,7 @@ func TestClosingATabMidOperationKeepsTheFolder(t *testing.T) {
 	if got := status(t, r); got != "closed" || !isDir(dir) {
 		t.Errorf("mid-cherry-pick: status %s, folder kept %v", got, isDir(dir))
 	}
-	if l := logText(a); !strings.Contains(l, "picking: tab closed; folder kept (in use: idle, saved: cherry-pick in progress)") {
+	if l := logText(a); !strings.Contains(l, "picking: tab closed; folder kept (in use: idle, saved: unsaved, cherry-pick in progress)") {
 		t.Errorf("log:\n%s", l)
 	}
 }
