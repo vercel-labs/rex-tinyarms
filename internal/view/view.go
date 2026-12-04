@@ -38,8 +38,8 @@ func Short(v string) string {
 	return Clean(s)
 }
 
-// First is the first of these fields that is text, or "".
-func First(m map[string]any, keys ...string) string {
+// first is the first of these fields that is text, or "".
+func first(m map[string]any, keys ...string) string {
 	for _, k := range keys {
 		if s, ok := m[k].(string); ok && s != "" {
 			return s
@@ -50,7 +50,7 @@ func First(m map[string]any, keys ...string) string {
 
 // Tool is a tool call: its name and what it works on, from its input.
 func Tool(name string, in map[string]any) string {
-	what := First(in, "description", "command", "file_path", "path", "pattern", "url", "query", "prompt", "task", "agent")
+	what := first(in, "description", "command", "file_path", "path", "pattern", "url", "query", "prompt", "task", "agent")
 	return "\x1b[36m▸ " + Clean(name) + "\x1b[0m " + Short(what)
 }
 

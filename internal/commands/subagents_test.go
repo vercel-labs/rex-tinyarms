@@ -8,8 +8,8 @@ import (
 )
 
 // A title is text the agent wrote. Its control characters show as characters
-// in the pane's label and in the title the pane prints: here an OSC 0 title
-// change after each agent's title, in copies of the adapters' fixtures.
+// in the pane's label, which is also the title the pane prints: here an OSC 0
+// title change after each agent's title, in copies of the adapters' fixtures.
 func TestSubagentTitleShowsControlCharacters(t *testing.T) {
 	const sent, shown = `\u001b]0;x\u0007`, "␛]0;x␇"
 	dir := t.TempDir()
@@ -31,9 +31,6 @@ func TestSubagentTitleShowsControlCharacters(t *testing.T) {
 		dir + "/agent-a1.jsonl": "Review the change" + shown,
 		copyWith("../fx/testdata/log.jsonl", dir+"/fx1/log.jsonl", "Docs audit"): "Docs audit" + shown,
 	} {
-		if got := subagentTitle(log); got != title {
-			t.Errorf("subagentTitle = %q, want %q", got, title)
-		}
 		in := &standIn{}
 		a := testApp(t, in)
 		a.newSubagentWatch().show("sid", "window:w1", log, a.shownFile("window:w1", log))

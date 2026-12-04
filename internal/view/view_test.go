@@ -39,17 +39,8 @@ func TestFormattersClean(t *testing.T) {
 // Clean runs on every line a pane shows. Text without control characters,
 // which is nearly all of it, costs one pass and no copy.
 func TestCleanCopiesNoCleanText(t *testing.T) {
+	plain := strings.Repeat("What the subagent says, with ünïcödé.\n", 50)
 	if n := testing.AllocsPerRun(100, func() { Clean(plain) }); n != 0 {
 		t.Errorf("Clean allocates %v times for text without control characters", n)
-	}
-}
-
-var plain = strings.Repeat("What the subagent says, with ünïcödé.\n", 50)
-
-func BenchmarkClean(b *testing.B) {
-	b.SetBytes(int64(len(plain)))
-	b.ReportAllocs()
-	for b.Loop() {
-		Clean(plain)
 	}
 }

@@ -109,12 +109,13 @@ func (s *subagentWatch) newsFrom(log string) string {
 	return strconv.FormatInt(s.claude.Lines.At(claude.SessionOf(log)), 10)
 }
 
-// subagentTitle is a subagent's title, for its pane's label and first line.
+// subagentTitle is a subagent's title, for its pane's label and first line:
+// one line, with its control characters shown as characters.
 func subagentTitle(log string) string {
 	if isFx(log) {
-		return paneview.Clean(fx.Title(log))
+		return paneview.Short(fx.Title(log))
 	}
-	return paneview.Clean(claude.Title(log))
+	return paneview.Short(claude.Title(log))
 }
 
 // SubagentView is the pane's program: it prints the transcript as it grows,
