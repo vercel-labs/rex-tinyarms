@@ -179,7 +179,7 @@ This stops the background processes, removes the `init.lua` line, the links and 
 
 ## Test
 
-Run `./build.sh`, then `zsh tests/e2e.zsh`, which tests `dist/tinyarms` (set `TINYARMS_BIN` to test another build), and `go test ./...` for the unit tests. The end-to-end test drives every prompt in real Rex terminals, using throwaway repos with a local origin and stand-ins for `gh` and the agents. It also simulates failures, like Rex or git erroring, to check that nothing is deleted on doubt. It runs in your Rex, so its sessions (named after its test repos, such as `alpha`) show up in the sidebar for the roughly 10 minutes it takes, and it closes them at the end. Its repos, workspaces and state live in a temp folder, and it doesn't touch your own workspaces.
+Run `./build.sh`, then `go test ./internal/...` for the unit tests and `go test ./e2e/...` for the end-to-end test, which tests `dist/tinyarms` (set `TINYARMS_BIN=/path/to/tinyarms` to test another build). The end-to-end test drives every prompt in real Rex terminals, using throwaway repos with a local origin and stand-ins for `gh` and the agents. It also simulates failures, like Rex or git erroring, to check that nothing is deleted on doubt. It runs in your Rex, so its sessions (named after its test repos, such as `alpha`) show up in the sidebar for the roughly 5 minutes it takes, and it closes them at the end. Its repos, workspaces and state live in a temp folder, and it doesn't touch your own workspaces.
 
 ## License
 
