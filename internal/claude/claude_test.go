@@ -39,6 +39,33 @@ func TestRender(t *testing.T) {
 	}
 }
 
+// Terminal control sequences in a transcript's text show as characters: an
+// OSC 52 clipboard write, a screen clear, an 8-bit CSI, a carriage return
+// and a delete, after each text of the fixture.
+func TestRenderShowsControlCharacters(t *testing.T) {
+	const sent, shown = `\u001b]52;c;eA==\u0007\u001b[2J\u009b1A\r\u007f`, "␛]52;c;eA==␇␛[2J�1A␍␡"
+	with := strings.NewReplacer(
+		`"Review the change"`, `"Review the change`+sent+`"`,
+		`"Bash"`, `"Bash`+sent+`"`,
+		`"Show the working tree status"`, `"Show the working tree status`+sent+`"`,
+		`"Neutral placeholder text."`, `"Neutral placeholder text.`+sent+`"`,
+		`"Exit code 1\n`, `"Exit code 1`+sent+`\n`,
+	)
+	var got []string
+	for _, l := range fixture(t, "agent-a1b2c3d4e5f6a7b8c.jsonl") {
+		got = append(got, Render(with.Replace(l))...)
+	}
+	want := []string{
+		"\x1b[2mReview the change" + shown + "\x1b[0m\n",
+		"\x1b[36m▸ Bash" + shown + "\x1b[0m Show the working tree status" + shown,
+		"Neutral placeholder text." + shown,
+		"\x1b[31m  ✗ Exit code 1" + shown + "\x1b[0m",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Render:\n got %q\nwant %q", got, want)
+	}
+}
+
 func TestRenderSkipsInjectedMessages(t *testing.T) {
 	for _, l := range []string{
 		`{"type":"user","message":{"content":"<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n</task-notification>"}}`,

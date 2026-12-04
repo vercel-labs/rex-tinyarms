@@ -36,6 +36,37 @@ func TestRender(t *testing.T) {
 	}
 }
 
+// Terminal control sequences in a log's text show as characters: an OSC 52
+// clipboard write, a screen clear, an 8-bit CSI, a carriage return and a
+// delete, after each text of the fixture.
+func TestRenderShowsControlCharacters(t *testing.T) {
+	const sent, shown = `\u001b]52;c;eA==\u0007\u001b[2J\u009b1A\r\u007f`, "␛]52;c;eA==␇␛[2J�1A␍␡"
+	b, err := os.ReadFile("testdata/log.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	with := strings.NewReplacer(
+		`in detail"`, `in detail`+sent+`"`,
+		`"shell"`, `"shell`+sent+`"`,
+		`README.md\"`, `README.md`+strings.ReplaceAll(sent, `\`, `\\`)+`\"`, // JSON inside JSON
+		`"Neutral placeholder text."`, `"Neutral placeholder text.`+sent+`"`,
+	)
+	var got []string
+	for _, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		got = append(got, Render(with.Replace(l))...)
+	}
+	got = append(got, Render(`{"kind":"item","type":"tool_result","data":{"tool_name":"shell`+sent+`","status":"failure"}}`)...)
+	want := []string{
+		"\x1b[2mAudit the docs\nin detail" + shown + "\x1b[0m\n",
+		"\x1b[36m▸ shell" + shown + "\x1b[0m README.md" + shown,
+		"Neutral placeholder text." + shown,
+		"\x1b[31m  ✗ shell" + shown + " failed\x1b[0m",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Render:\n got %q\nwant %q", got, want)
+	}
+}
+
 func TestTracker(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "s1", "log.jsonl")
 	os.MkdirAll(filepath.Dir(log), 0o755)

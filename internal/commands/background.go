@@ -15,6 +15,7 @@ import (
 	"github.com/vercel-labs/rex-tinyarms/internal/lines"
 	"github.com/vercel-labs/rex-tinyarms/internal/rex"
 	"github.com/vercel-labs/rex-tinyarms/internal/run"
+	paneview "github.com/vercel-labs/rex-tinyarms/internal/view"
 )
 
 // Start starts the background processes in their own sessions. Processes
@@ -108,11 +109,12 @@ func (s *subagentWatch) newsFrom(log string) string {
 	return strconv.FormatInt(s.claude.Lines.At(claude.SessionOf(log)), 10)
 }
 
+// subagentTitle is a subagent's title, for its pane's label and first line.
 func subagentTitle(log string) string {
 	if isFx(log) {
-		return fx.Title(log)
+		return paneview.Clean(fx.Title(log))
 	}
-	return claude.Title(log)
+	return paneview.Clean(claude.Title(log))
 }
 
 // SubagentView is the pane's program: it prints the transcript as it grows,
