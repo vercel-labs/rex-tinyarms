@@ -14,6 +14,7 @@ import (
 
 	"github.com/vercel-labs/rex-tinyarms/internal/agents"
 	"github.com/vercel-labs/rex-tinyarms/internal/epoch"
+	"github.com/vercel-labs/rex-tinyarms/internal/lock"
 	"github.com/vercel-labs/rex-tinyarms/internal/records"
 	"github.com/vercel-labs/rex-tinyarms/internal/repos"
 	"github.com/vercel-labs/rex-tinyarms/internal/rex"
@@ -350,7 +351,7 @@ func (a *App) Revive(args []string) Status {
 // RevivePrompt waits, after a restart, for the app to show a session, then
 // asks there.
 func (a *App) RevivePrompt() Status {
-	if _, ok := a.onlyOne("revive-prompt"); !ok {
+	if _, ok := a.onlyOne("revive-prompt"); !ok || a.reviveAsking() {
 		return Status{}
 	}
 	for i := 0; i < 120; i++ {
@@ -385,8 +386,28 @@ func (a *App) RevivePrompt() Status {
 	return Status{}
 }
 
+// reviveAsking says whether a revive popup is open already: it holds
+// revive-ui.lock while it asks. A lock that can't be checked counts as open,
+// so a doubt never stacks up popups.
+func (a *App) reviveAsking() bool {
+	l, ok, err := lock.Try(a.state + "/revive-ui.lock")
+	if err != nil {
+		a.logf("can't check revive-ui.lock: %v", err)
+		return true
+	}
+	if ok {
+		l.Release()
+	}
+	return !ok
+}
+
 // ReviveUI asks whether to resume the agents that ran before the restart.
+// One popup asks at a time.
 func (a *App) ReviveUI() Status {
+	if _, ok := a.onlyOne("revive-ui"); !ok {
+		info("Another popup is already asking.")
+		return Status{}
+	}
 	saved, ok, err := readPanes(a.revive())
 	if err != nil {
 		return failure(err)

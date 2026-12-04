@@ -3,10 +3,12 @@ package commands
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/vercel-labs/rex-tinyarms/internal/lock"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vercel-labs/rex-tinyarms/internal/epoch"
 )
@@ -256,5 +258,31 @@ func TestSnapshotKeepsAPaneThatCantAnswer(t *testing.T) {
 	if !ok || err != nil || len(got.Panes) != 1 || got.Panes[0].BlockID != "b1" || *got.Panes[0].Conversation != "c1" {
 		b, _ := json.Marshal(got)
 		t.Errorf("snapshot = %s, %v, %v", b, ok, err)
+	}
+}
+
+// A reload while a revive popup is still asking opens no second popup.
+func TestRevivePromptWhileAsking(t *testing.T) {
+	s := &standIn{answers: map[string]string{}}
+	a := testApp(t, s)
+	os.WriteFile(a.revive(), []byte(`{"instance":"i0","saved_at":"2026-12-01T00:00:00Z","panes":[]}`), 0o644)
+	asking, ok, err := lock.Try(a.state + "/revive-ui.lock")
+	if !ok || err != nil {
+		t.Fatalf("lock: %v %v", ok, err)
+	}
+	defer asking.Release()
+	t.Setenv("TINYARMS_PROMPT_SESSION", "s1")
+	done := make(chan Status, 1)
+	go func() { done <- a.RevivePrompt() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RevivePrompt kept waiting while a popup was asking")
+	}
+	if n := s.called("api call -s s1 session.new_layer"); n != 0 {
+		t.Errorf("opened %d more popups", n)
+	}
+	if st := a.ReviveUI(); st.Failed() {
+		t.Errorf("a second popup failed: %+v", st)
 	}
 }
