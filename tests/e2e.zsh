@@ -9,7 +9,7 @@ emulate -L zsh
 setopt no_unset pipe_fail
 zmodload zsh/datetime   # EPOCHSECONDS
 
-W=${TINYARMS_BIN:-${0:A:h:h}/bin/tinyarms}   # the binary under test
+W=${TINYARMS_BIN:-${0:A:h:h}/dist/tinyarms}   # the binary under test
 T=$(mktemp -d /tmp/tinyarms-e2e.XXXX); T=${T:A}   # resolved, as tinyarms sees repo paths
 # Records, ready checkouts and folders are named by each repo's key, which
 # comes from its full path: $T/src/alpha has the key ${KP}alpha.
