@@ -20,6 +20,14 @@
 //     ... <summary>...</summary>. "completed" means finished, or "waiting on
 //     its own background work" when the summary says so; meta.json's
 //     finished and SubagentHandback can't tell the two apart.
+//   - When the parent agent stops a subagent (TaskStop), the session
+//     transcript gets a user record whose tool_result content is JSON:
+//     {"message":"Successfully stopped task: <id> (...)","task_id":"<id>",...}.
+//     No notification follows. (Claude Code 2.1.336.)
+//   - A subagent waiting on its own background work gets no further
+//     notification if that work dies, and one whose session crashed gets
+//     none at all, so one that hasn't written for Dormant seconds counts as
+//     ended until it writes again.
 //   - sessions/<pid>.json lists each running session: {"pid":..,"sessionId":".."}.
 //
 // When a format changes, nothing here fails loudly: a record that doesn't
@@ -34,6 +42,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/vercel-labs/rex-tinyarms/internal/epoch"
 	"github.com/vercel-labs/rex-tinyarms/internal/lines"
@@ -42,6 +51,10 @@ import (
 // Grace is how many seconds a transcript may be written after its finished
 // notification.
 const Grace = 5
+
+// Dormant is how many seconds a subagent that hasn't finished may go without
+// writing before its pane closes.
+const Dormant = 3600
 
 var nonAlnum = regexp.MustCompile(`[^A-Za-z0-9]`)
 
@@ -100,7 +113,8 @@ type Note struct {
 }
 
 var (
-	taskID   = regexp.MustCompile(`<task-id>`)
+	taskID   = regexp.MustCompile(`<task-id>|Successfully stopped task`)
+	stopText = "Successfully stopped task: "
 	newsRe   = regexp.MustCompile(`<task-id>([^<]*)</task-id>[^\x00]*?<status>([^<]*)</status>(?:[^\x00]*?<summary>([^<]*)</summary>)?`)
 	doneRe   = regexp.MustCompile(`^(completed|failed|killed|stopped|cancell?ed|error)$`)
 	waitText = "waiting on its own background work"
@@ -131,6 +145,24 @@ func News(line string) []Note {
 		at = t
 	}
 	var notes []Note
+	var parts []struct {
+		Type    string          `json:"type"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(r.Message.Content, &parts) == nil {
+		for _, p := range parts {
+			var text string
+			var stop struct {
+				Message string `json:"message"`
+				TaskID  string `json:"task_id"`
+			}
+			if p.Type == "tool_result" && json.Unmarshal(p.Content, &text) == nil &&
+				json.Unmarshal([]byte(text), &stop) == nil && stop.TaskID != "" &&
+				strings.HasPrefix(stop.Message, stopText+stop.TaskID) {
+				notes = append(notes, Note{stop.TaskID, "finished", at})
+			}
+		}
+	}
 	for _, raw := range []json.RawMessage{r.Attachment.Prompt, r.Content, r.Message.Content} {
 		var s string
 		if json.Unmarshal(raw, &s) != nil {
@@ -203,8 +235,9 @@ var shapeRe = regexp.MustCompile(`"requestShape":"([^"]*)"`)
 
 // Ended says whether a subagent has ended. A foreground subagent has ended
 // once meta.json says finished. A background one has ended when the latest
-// notification says finished and it hasn't written since, or when its
-// session isn't running any more.
+// news says finished (or stopped) and it hasn't written since, when it
+// hasn't written for Dormant seconds, or when its session isn't running any
+// more.
 func (t *Tracker) Ended(log string) bool {
 	if !t.live[filepath.Base(filepath.Dir(filepath.Dir(log)))] {
 		return true
@@ -223,14 +256,14 @@ func (t *Tracker) Ended(log string) bool {
 	}
 	id := strings.TrimPrefix(strings.TrimSuffix(filepath.Base(log), ".jsonl"), "agent-")
 	n := t.news[id]
-	if n.State != "finished" {
-		return false
-	}
 	st, err := os.Stat(log)
 	if err != nil {
-		return true
+		return n.State == "finished"
 	}
-	return st.ModTime().Unix() <= n.At+Grace // resumed if it has written since
+	if n.State == "finished" {
+		return st.ModTime().Unix() <= n.At+Grace // resumed if it has written since
+	}
+	return time.Now().Unix()-st.ModTime().Unix() > Dormant
 }
 
 // Subagents lists the subagent transcripts of the running sessions in dir.

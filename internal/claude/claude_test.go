@@ -96,6 +96,15 @@ func TestNews(t *testing.T) {
 	if notes := News(waiting); len(notes) != 1 || notes[0].State != "waiting" {
 		t.Errorf("waiting = %#v", notes)
 	}
+	// A TaskStop result, copied from a real one with its text replaced.
+	stopped := `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"{\"message\":\"Successfully stopped task: a9f9f9f9f9f9f9f9f (Tidy the docs)\",\"task_id\":\"a9f9f9f9f9f9f9f9f\",\"task_type\":\"local_agent\",\"command\":\"Tidy the docs\"}"}]},"timestamp":"2026-12-03T00:29:20.108Z"}`
+	if notes := News(stopped); len(notes) != 1 || notes[0] != (Note{"a9f9f9f9f9f9f9f9f", "finished", 1796257760}) {
+		t.Errorf("stopped = %#v", notes)
+	}
+	quoted := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"It said Successfully stopped task: a9f9f9f9f9f9f9f9f"}]},"timestamp":"2026-12-03T00:29:20.108Z"}`
+	if notes := News(quoted); len(notes) != 0 {
+		t.Errorf("quoted stop text gave %#v", notes)
+	}
 	if notes := News(l[1]); len(notes) != 0 {
 		t.Errorf("a message without news gave %#v", notes)
 	}
@@ -159,9 +168,17 @@ func TestTrackerEnded(t *testing.T) {
 		t.Errorf("Subagents = %q", got)
 	}
 	tr.ReadNews(SessionOf(log))
+	recent := time.Now()
+	os.Chtimes(log, recent, recent)
 	if tr.Ended(log) {
 		t.Error("ended without news")
 	}
+	quiet := time.Now().Add(-(Dormant + 60) * time.Second)
+	os.Chtimes(log, quiet, quiet)
+	if !tr.Ended(log) {
+		t.Error("no news and quiet for longer than Dormant, but not ended")
+	}
+	os.Chtimes(log, before, before)
 	f, _ := os.OpenFile(SessionOf(log), os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString(fixture(t, "session.jsonl")[3] + "\n")
 	f.Close()
@@ -173,6 +190,19 @@ func TestTrackerEnded(t *testing.T) {
 	os.Chtimes(log, now, now)
 	if tr.Ended(log) {
 		t.Error("written after the finished news, but taken as ended")
+	}
+	waiting := `{"type":"attachment","timestamp":"` + now.UTC().Format(time.RFC3339) + `","attachment":{"type":"queued_command","prompt":"<task-notification><task-id>a1b2c3d4e5f6a7b8c</task-id><status>completed</status><summary>Agent \"x\" is waiting on its own background work</summary></task-notification>"}}`
+	f, _ = os.OpenFile(SessionOf(log), os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(waiting + "\n")
+	f.Close()
+	tr.ReadNews(SessionOf(log))
+	if tr.Ended(log) {
+		t.Error("waiting on its background work, but taken as ended")
+	}
+	old := now.Add(-(Dormant + 60) * time.Second)
+	os.Chtimes(log, old, old)
+	if !tr.Ended(log) {
+		t.Error("waiting and quiet for longer than Dormant, but not ended")
 	}
 	if Title(log) != "Review the change" {
 		t.Errorf("Title = %q", Title(log))
