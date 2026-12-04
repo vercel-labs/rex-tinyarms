@@ -82,7 +82,9 @@ func Dial(events bool) (*Conn, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	unix := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	// No keep-alives: a server that answers without upgrading would leave
+	// the connection idle in this transport, open for good.
+	unix := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", path)
 	}}
 	ws, _, err := websocket.Dial(ctx, "ws://localhost/api/control", &websocket.DialOptions{

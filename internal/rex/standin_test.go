@@ -21,6 +21,7 @@ type standIn struct {
 	welcome string
 	methods map[string]func(payload json.RawMessage) (result any, ok bool)
 	session func(ctx context.Context, ws *websocket.Conn) // takes over the connection after the welcome
+	plain   bool                                          // answer plain HTTP, without upgrading
 
 	mu    sync.Mutex                  // guards methods and conns
 	conns map[net.Conn]http.ConnState // every connection's state, to see which ones stay open
@@ -82,6 +83,10 @@ func (s *standIn) open() int {
 }
 
 func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
+	if s.plain {
+		w.Write([]byte("not a WebSocket\n"))
+		return
+	}
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"rex.control.v1"}})
 	if err != nil {
 		return
