@@ -24,6 +24,12 @@ func (r *Reader) Skip(file string) {
 	}
 }
 
+// At is how far into a file the reader has read.
+func (r *Reader) At(file string) int64 { return r.at[file] }
+
+// StartAt starts a file at offset off, which At gave.
+func (r *Reader) StartAt(file string, off int64) { r.at[file] = off }
+
 // New returns the file's whole lines added since the last call, those
 // matching pattern if it isn't nil, and moves past them. A line still being
 // written is left for the next call. A file that can't be read gives none.

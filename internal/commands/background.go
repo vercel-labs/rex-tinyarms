@@ -99,6 +99,15 @@ func (s *subagentWatch) running(dir, wid string, fxLogs []string) []string {
 	return found
 }
 
+// newsFrom is how far into a Claude subagent's session transcript the news
+// has been read, for its pane to read on from; 0 for fx, which has none.
+func (s *subagentWatch) newsFrom(log string) string {
+	if isFx(log) {
+		return "0"
+	}
+	return strconv.FormatInt(s.claude.Lines.At(claude.SessionOf(log)), 10)
+}
+
 func subagentTitle(log string) string {
 	if isFx(log) {
 		return fx.Title(log)
@@ -111,10 +120,14 @@ func subagentTitle(log string) string {
 // that a resumed subagent gets a new pane. A pane you close is killed, so
 // SHOWN stays and that subagent gets no other.
 func (a *App) SubagentView(args []string) Status {
-	if len(args) < 2 {
+	if len(args) < 3 {
 		return Status{}
 	}
 	log, shown := args[0], args[1]
+	from, err := strconv.ParseInt(args[2], 10, 64)
+	if err != nil {
+		return Status{}
+	}
 	fmt.Printf("\x1b[1m%s\x1b[0m\n", subagentTitle(log))
 	r := lines.NewReader()
 	show := func(l []string, render func(string) []string) {
@@ -138,7 +151,9 @@ func (a *App) SubagentView(args []string) Status {
 	} else {
 		t := claude.NewTracker(a.paths.claude, r)
 		session := claude.SessionOf(log)
-		r.Skip(session) // only news from now on: it was running when this pane opened
+		// News from where the subagents process saw it running: anything
+		// later, even news written before this pane started, counts.
+		r.StartAt(session, from)
 		for {
 			show(r.New(log, nil), claude.Render)
 			t.RefreshLive()
@@ -172,7 +187,7 @@ func (s *subagentWatch) show(sid, wid, log, shown string) {
 	}
 	// The pane runs in Rex's environment, so it gets the agent folders this
 	// process reads; otherwise it would look in the defaults.
-	cmd := []string{"env", "CLAUDE_CONFIG_DIR=" + s.paths.claude, "FX_HOME=" + s.paths.fx, s.self, "subagent-view", log, shown}
+	cmd := []string{"env", "CLAUDE_CONFIG_DIR=" + s.paths.claude, "FX_HOME=" + s.paths.fx, s.self, "subagent-view", log, shown, s.newsFrom(log)}
 	l := rex.Shell(wid, []float64{0.5, 0.05, 0.48, 0.9}, "◇ "+subagentTitle(log), "", cmd)
 	layer, ok := s.rex.OpenLayer(sid, l)
 	if !ok {
