@@ -208,7 +208,7 @@ func TestBadges(t *testing.T) {
 
 func TestReviveKeepsTheListUntilEveryPaneIsHandled(t *testing.T) {
 	s := &standIn{answers: map[string]string{
-		"block call -s s1 -b b1 process {}":         `{"foreground":{"pid":1,"cwd":"/tmp","argv0":"zsh"}}`,
+		"block call -s s1 -b b1 process {}":         `{"foreground":{"pid":2147483646,"cwd":"/tmp","argv0":"zsh"}}`,
 		"block call -s s1 -b b2 process {}":         `{"foreground":{"pid":2,"cwd":"/tmp","argv0":"zsh"}}`,
 		"send -s s1 -b b1 -- claude --resume one\r": "",
 	}}
@@ -244,7 +244,7 @@ func TestReviveKeepsTheListUntilEveryPaneIsHandled(t *testing.T) {
 func TestSnapshotKeepsAPaneThatCantAnswer(t *testing.T) {
 	s := &standIn{answers: map[string]string{whoami: inst, ls: `{"sessions":[{"session_id":"s1","label":"alpha"}]}`,
 		"api call -s s1 session.view {}":    `{"revision":1,"session_id":"s1","windows":[{"window_id":"w1","label":"⎇ one","layers":[{"kind":"tiled","blocks":[{"block_id":"b1"},{"block_id":"b2"}]}]}]}`,
-		"block call -s s1 -b b2 process {}": `{"foreground":{"pid":1,"cwd":"/","argv0":"launchd"}}`,
+		"block call -s s1 -b b2 process {}": `{"foreground":{"pid":2147483646,"cwd":"/","argv0":"zsh"}}`,
 	}}
 	a := testApp(t, s)
 	t.Setenv("TINYARMS_ONLY_SESSIONS", "")
