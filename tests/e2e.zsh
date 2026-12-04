@@ -944,7 +944,7 @@ done
 for s in $TEST_SESSIONS; do rex kill $s >/dev/null 2>&1; done
 kill $EVENTS 2>/dev/null; pkill -f "do $T/ws/.tinyarms/events.lua" 2>/dev/null
 check "cleanup closed all repo sessions"    eval '! session_alive $ALPHA && ! session_alive $BETA && ! session_alive $LEGACY'
-if (( fail == 0 )); then [[ $T == /tmp/tinyarms-e2e.* ]] && rm -rf -- $T; else print -- "kept $T for inspection"; fi
+if (( fail == 0 )); then [[ $T == ${${:-/tmp}:A}/tinyarms-e2e.* ]] && rm -rf -- $T; else print -- "kept $T for inspection"; fi
 
 print -- "\n$pass passed, $fail failed"
 (( fail == 0 ))

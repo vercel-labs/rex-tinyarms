@@ -4,7 +4,7 @@
 // testdata/ is one numbered section of the suite (or several that share
 // state), and runs in its own temp folder.
 //
-//	go test ./e2e/...                         # the binary in bin/tinyarms
+//	go test ./e2e/...                         # the binary in dist/tinyarms
 //	TINYARMS_BIN=/path/to/tinyarms go test ./e2e/...
 //	go test ./e2e/... -run 'TestE2E/22_revive' -v
 //
@@ -53,7 +53,7 @@ func TestMain(m *testing.M) {
 func run(m *testing.M) int {
 	binary = os.Getenv("TINYARMS_BIN")
 	if binary == "" {
-		binary = "../bin/tinyarms"
+		binary = "../dist/tinyarms"
 	}
 	abs, err := filepath.Abs(binary)
 	if err == nil {

@@ -1,7 +1,7 @@
 # Porting tests/e2e.zsh to Go
 
 `go test ./e2e/...` runs the same 260 checks as `tests/e2e.zsh`, against the
-binary named by `$TINYARMS_BIN` (default `bin/tinyarms`). Each check keeps its
+binary named by `$TINYARMS_BIN` (default `dist/tinyarms`). Each check keeps its
 name, scenario and assertion. This file maps every check to the line of the
 script that ports it, and lists where the port differs from the zsh suite.
 
