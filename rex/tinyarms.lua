@@ -1,4 +1,4 @@
--- tinyarms: Conductor-style git worktree workspaces for Rex.
+-- tinyarms: coding agents side by side in Rex, each in its own git worktree.
 --
 -- init.lua loads it with one line, which install.sh adds:
 --
@@ -93,7 +93,7 @@ local function setup(opts)
     title = "New Workspace",
     description = "Open a git worktree on a new branch, an existing branch or a PR, running the agent you pick",
     category = "Workspaces",
-    keywords = "worktree branch conductor",
+    keywords = "worktree branch",
     -- The popup records the tab it creates. The action returns at once
     -- because the app ignores the keyboard while an action runs; Go to New
     -- Workspace (ctrl+cmd+g) switches there.
@@ -121,7 +121,7 @@ local function setup(opts)
     title = "Archive Workspace",
     description = "Save unsaved work, remove this workspace's worktree, keep the branch",
     category = "Workspaces",
-    keywords = "worktree close conductor",
+    keywords = "worktree close",
     run = function(ctx) popup(ctx, "archive") end,
   }
 
@@ -130,7 +130,7 @@ local function setup(opts)
     title = "Restore Workspace",
     description = "Bring back an archived workspace and resume its agent",
     category = "Workspaces",
-    keywords = "worktree reopen conductor history",
+    keywords = "worktree reopen history",
     run = function(ctx) popup(ctx, "restore", last_tab) end,
   }
 
@@ -139,7 +139,7 @@ local function setup(opts)
     title = "Add Repo to Workspaces",
     description = "Add a repo folder to the New Workspace picker",
     category = "Workspaces",
-    keywords = "worktree onboard register folder conductor",
+    keywords = "worktree onboard register folder",
     run = function(ctx) popup(ctx, "add-repo") end,
   }
 

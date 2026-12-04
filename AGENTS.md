@@ -1,10 +1,11 @@
 # tinyarms: notes for agents
 
-tinyarms gives Rex Conductor-style git-worktree workspaces: one tab, folder and
-branch per task, plus background jobs that keep tab labels, closed tabs, the
-list of running agents and subagent panes up to date. It reads other coding
-agents' files (Claude Code, fx, and others), and the user's live work runs
-inside it, so mistakes cost the user work, tokens or CPU.
+tinyarms runs coding agents side by side in Rex: one tab, folder (a git
+worktree) and branch per task, plus background jobs that keep tab labels,
+closed tabs, the list of running agents and subagent panes up to date. It
+reads other coding agents' files (Claude Code, fx, and others), and the
+user's live work runs inside it, so mistakes cost the user work, tokens or
+CPU.
 
 ## Tenets
 

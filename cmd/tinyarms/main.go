@@ -1,4 +1,4 @@
-// Command tinyarms gives Rex Conductor-style git worktree workspaces.
+// Command tinyarms runs coding agents side by side in Rex, each in its own git worktree.
 package main
 
 import (
@@ -8,7 +8,7 @@ import (
 	"github.com/vercel-labs/rex-tinyarms/internal/commands"
 )
 
-const help = `tinyarms: Conductor-style git worktree workspaces for Rex.
+const help = `tinyarms: coding agents side by side in Rex, each in its own git worktree.
 
   tinyarms new [REPO] [NAME|BRANCH|PR-URL] [--agent NAME] [--prompt TEXT]
                                      open a workspace: a new branch from origin/main, an existing branch, or a PR;

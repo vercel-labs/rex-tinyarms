@@ -18,7 +18,7 @@
           ███▄ ███▄
 ```
 
-Conductor-style workspaces for [Rex](https://www.superlogical.com/rex/docs). Each task gets its own git worktree and branch, opened as a Rex tab running the coding agent you pick: Claude Code, Codex, pi, fx, or any agent you add. Tabs are grouped by repo in the sidebar, marked with ⎇, and labeled with their PR's state. After a reboot, tinyarms offers to resume every agent where it was.
+Run several coding agents side by side in [Rex](https://www.superlogical.com/rex/docs), each in its own workspace. Each task gets its own git worktree and branch, opened as a Rex tab running the coding agent you pick: Claude Code, Codex, pi, fx, or any agent you add. Tabs are grouped by repo in the sidebar, marked with ⎇, and labeled with their PR's state. After a reboot, tinyarms offers to resume every agent where it was.
 
 ```
 ▾ api
