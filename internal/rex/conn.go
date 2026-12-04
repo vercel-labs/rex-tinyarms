@@ -1,14 +1,8 @@
 package rex
 
 import (
-	"bufio"
-	"crypto/rand"
-	"crypto/sha1"
-	"encoding/base64"
-	"encoding/binary"
+	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 // A Conn is a control connection to the Rex server over its socket: method
@@ -24,9 +20,7 @@ import (
 // server documents at /llms.txt: one WebSocket (subprotocol rex.control.v1)
 // carrying a JSON object per message. Dialing never starts a server.
 type Conn struct {
-	nc   net.Conn
-	r    *bufio.Reader
-	wmu  sync.Mutex // one frame at a time
+	ws   *websocket.Conn
 	mu   sync.Mutex
 	next int
 	wait map[string]chan reply
@@ -86,13 +80,22 @@ func Dial(events bool) (*Conn, bool) {
 	if path == "" {
 		return nil, false
 	}
-	nc, err := net.DialTimeout("unix", path, 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	unix := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+	}}
+	ws, _, err := websocket.Dial(ctx, "ws://localhost/api/control", &websocket.DialOptions{
+		HTTPClient:   &http.Client{Transport: unix},
+		Subprotocols: []string{"rex.control.v1"},
+	})
 	if err != nil {
 		return nil, false
 	}
-	c := &Conn{nc: nc, r: bufio.NewReader(nc), wait: map[string]chan reply{}, done: make(chan struct{})}
-	if !c.handshake() {
-		nc.Close()
+	ws.SetReadLimit(maxMessage)
+	c := &Conn{ws: ws, wait: map[string]chan reply{}, done: make(chan struct{})}
+	if ws.Subprotocol() != "rex.control.v1" || !c.hello(ctx) {
+		ws.CloseNow()
 		return nil, false
 	}
 	if events {
@@ -113,36 +116,19 @@ func Dial(events bool) (*Conn, bool) {
 	return c, true
 }
 
-// handshake upgrades to a WebSocket and trades hello for welcome.
-func (c *Conn) handshake() bool {
-	c.nc.SetDeadline(time.Now().Add(10 * time.Second))
-	defer c.nc.SetDeadline(time.Time{})
-	k := make([]byte, 16)
-	rand.Read(k)
-	key := base64.StdEncoding.EncodeToString(k)
-	req := "GET /api/control HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-		"Sec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: rex.control.v1\r\n\r\n"
-	if _, err := io.WriteString(c.nc, req); err != nil {
-		return false
-	}
-	resp, err := http.ReadResponse(c.r, nil)
-	if err != nil {
-		return false
-	}
-	resp.Body.Close()
-	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
-	if resp.StatusCode != http.StatusSwitchingProtocols ||
-		resp.Header.Get("Sec-WebSocket-Accept") != base64.StdEncoding.EncodeToString(sum[:]) {
-		return false
-	}
+// maxMessage is the largest message read: the server sends at most 1 MiB.
+const maxMessage = 1 << 20
+
+// hello trades hello for the server's welcome.
+func (c *Conn) hello(ctx context.Context) bool {
 	hello, _ := json.Marshal(map[string]any{
 		"type": "hello", "api_revision": apiRevision,
 		"client": map[string]string{"kind": "other", "name": "tinyarms"},
 	})
-	if c.write(1, hello) != nil {
+	if c.ws.Write(ctx, websocket.MessageText, hello) != nil {
 		return false
 	}
-	msg, err := c.message()
+	_, msg, err := c.ws.Read(ctx)
 	if err != nil {
 		return false
 	}
@@ -191,10 +177,10 @@ func (c *Conn) read() {
 		if c.events != nil {
 			close(c.events)
 		}
-		c.nc.Close()
+		c.ws.CloseNow()
 	}()
 	for {
-		msg, err := c.message()
+		_, msg, err := c.ws.Read(context.Background())
 		if err != nil {
 			return
 		}
@@ -284,14 +270,16 @@ func (c *Conn) Call(method string, payload, out any) bool {
 	c.wait[id] = ch
 	c.mu.Unlock()
 	req, _ := json.Marshal(map[string]any{"type": "request", "id": id, "method": method, "payload": json.RawMessage(body)})
-	if c.write(1, req) != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if c.ws.Write(ctx, websocket.MessageText, req) != nil {
 		c.Close()
 		return false
 	}
 	select {
 	case r := <-ch:
 		return r.ok && (out == nil || json.Unmarshal(r.payload, out) == nil)
-	case <-time.After(10 * time.Second):
+	case <-ctx.Done():
 		c.mu.Lock()
 		delete(c.wait, id)
 		c.mu.Unlock()
@@ -302,107 +290,6 @@ func (c *Conn) Call(method string, payload, out any) bool {
 // Done is closed when the connection has ended.
 func (c *Conn) Done() <-chan struct{} { return c.done }
 
-// Close ends the connection.
-func (c *Conn) Close() {
-	c.write(8, nil) // a close frame ends the client at once; failing, the socket closes anyway
-	c.nc.Close()
-}
-
-// ---- WebSocket frames (RFC 6455), client side: unmasked from the server,
-// masked to it, no extensions.
-
-// message reads the next text or binary message, answering pings on the way.
-func (c *Conn) message() ([]byte, error) {
-	var msg []byte
-	for {
-		fin, op, data, err := c.frame()
-		if err != nil {
-			return nil, err
-		}
-		switch op {
-		case 8: // close
-			c.write(8, nil)
-			return nil, io.EOF
-		case 9: // ping
-			if err := c.write(10, data); err != nil {
-				return nil, err
-			}
-			continue
-		case 10: // pong
-			continue
-		}
-		msg = append(msg, data...)
-		if fin {
-			return msg, nil
-		}
-	}
-}
-
-const maxFrame = 16 << 20 // the server's messages are at most 1 MiB
-
-func (c *Conn) frame() (fin bool, op byte, data []byte, err error) {
-	var h [2]byte
-	if _, err = io.ReadFull(c.r, h[:]); err != nil {
-		return
-	}
-	fin, op = h[0]&0x80 != 0, h[0]&0x0f
-	n := uint64(h[1] & 0x7f)
-	switch n {
-	case 126:
-		var b [2]byte
-		if _, err = io.ReadFull(c.r, b[:]); err != nil {
-			return
-		}
-		n = uint64(binary.BigEndian.Uint16(b[:]))
-	case 127:
-		var b [8]byte
-		if _, err = io.ReadFull(c.r, b[:]); err != nil {
-			return
-		}
-		n = binary.BigEndian.Uint64(b[:])
-	}
-	var mask [4]byte
-	masked := h[1]&0x80 != 0
-	if masked {
-		if _, err = io.ReadFull(c.r, mask[:]); err != nil {
-			return
-		}
-	}
-	if n > maxFrame {
-		err = errors.New("frame too large")
-		return
-	}
-	data = make([]byte, n)
-	if _, err = io.ReadFull(c.r, data); err != nil {
-		return
-	}
-	if masked {
-		for i := range data {
-			data[i] ^= mask[i%4]
-		}
-	}
-	return
-}
-
-func (c *Conn) write(op byte, data []byte) error {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	h := []byte{0x80 | op}
-	switch n := len(data); {
-	case n < 126:
-		h = append(h, 0x80|byte(n))
-	case n <= 0xffff:
-		h = append(h, 0x80|126, byte(n>>8), byte(n))
-	default:
-		h = binary.BigEndian.AppendUint64(append(h, 0x80|127), uint64(n))
-	}
-	var mask [4]byte
-	rand.Read(mask[:])
-	h = append(h, mask[:]...)
-	buf := make([]byte, len(data))
-	for i, b := range data {
-		buf[i] = b ^ mask[i%4]
-	}
-	_, err := c.nc.Write(append(h, buf...))
-	return err
-}
+// Close ends the connection with a close frame, which ends the client on
+// the server at once.
+func (c *Conn) Close() { c.ws.Close(websocket.StatusNormalClosure, "") }
