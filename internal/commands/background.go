@@ -228,6 +228,7 @@ func (s *subagentWatch) once() {
 // Subagents keeps subagent panes up to date, every 2 seconds. One instance.
 // With --once it makes one pass.
 func (a *App) Subagents(args []string) Status {
+	a.dropOldSubagentFiles()
 	s := a.newSubagentWatch()
 	if len(args) > 0 && args[0] == "--once" {
 		s.once()
@@ -242,6 +243,21 @@ func (a *App) Subagents(args []string) Status {
 	for {
 		s.once()
 		time.Sleep(seconds("TINYARMS_SUBAGENT_SECONDS", 2))
+	}
+}
+
+// dropOldSubagentFiles removes the plain file per tab that earlier versions
+// kept in the subagents folder, where each tab's folder goes now: nothing
+// reads them, and one in its place fails every pane for that tab.
+func (a *App) dropOldSubagentFiles() {
+	dir := a.state + "/subagents"
+	ents, _ := os.ReadDir(dir) // none yet is fine
+	for _, e := range ents {
+		if e.Type().IsRegular() && !strings.HasPrefix(e.Name(), ".") {
+			if err := os.Remove(dir + "/" + e.Name()); err != nil {
+				a.logf("subagent panes: %v", err)
+			}
+		}
 	}
 }
 
