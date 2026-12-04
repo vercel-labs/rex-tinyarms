@@ -33,6 +33,14 @@ done
 
 fail() { print -u2 -- "install.sh: $*"; exit 1 }
 say() { print -- "$*" }
+# Stop the background process whose pid is in file $1, if that pid's command
+# line contains $2: a pid file can outlive its process, and the pid may now
+# belong to another program.
+stop_job() {
+  [[ -f $1 ]] || return 0
+  local pid=$(<$1)
+  if [[ $(ps -o command= -p "$pid" 2>/dev/null) == *"$2"* ]]; then kill "$pid" 2>/dev/null || true; fi
+}
 
 # ---- checks
 [[ $(uname) == Darwin ]] || fail "tinyarms supports macOS only for now"
@@ -45,9 +53,7 @@ command -v claude >/dev/null || say "note: claude isn't on your PATH; edit ~/.co
 
 # ---- migrate from rex-ws, tinyarms' old name (once; a no-op afterwards)
 old_state=${TINYARMS_HOME:-$HOME/rex-workspaces}/.rex-ws
-for p in watch events; do
-  if [[ -f $old_state/$p.pid ]]; then kill "$(<$old_state/$p.pid)" 2>/dev/null || true; fi
-done
+for p in watch events; do stop_job "$old_state/$p.pid" "rex-ws $p"; done
 pkill -f "rex do $old_state/events.lua" 2>/dev/null || true
 for old in "$BIN_DIR/rex-ws" "$CONFIG_DIR/rex-ws.lua"; do
   if [[ -L $old ]]; then command rm -f -- "$old"; say "Removed the old link $old"; fi
@@ -150,11 +156,7 @@ rex config check "$INIT" >/dev/null || fail "rex config check failed for $INIT; 
 # Stop the background processes, so the reload below starts them on this
 # code. Only after the check: a broken config must not leave them stopped.
 state=${TINYARMS_HOME:-$HOME/rex-workspaces}/.tinyarms
-for p in watch subagents; do   # not a revive prompt: it may be waiting on you
-  [[ -f $state/$p.pid ]] || continue
-  pid=$(<$state/$p.pid)
-  if [[ $(ps -o command= -p "$pid" 2>/dev/null) == *"tinyarms $p"* ]]; then kill "$pid" 2>/dev/null || true; fi
-done
+for p in watch subagents; do stop_job "$state/$p.pid" "tinyarms $p"; done   # not a revive prompt: it may be waiting on you
 pkill -f "do $state/events.lua" 2>/dev/null || true   # earlier versions' event follower
 
 if (( reload )); then
