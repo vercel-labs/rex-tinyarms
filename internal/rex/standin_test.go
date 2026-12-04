@@ -62,6 +62,12 @@ func newStandIn(t *testing.T) *standIn {
 	return s
 }
 
+func (s *standIn) setWelcome(w string) {
+	s.mu.Lock()
+	s.welcome = w
+	s.mu.Unlock()
+}
+
 // set answers method with f from now on.
 func (s *standIn) set(method string, f func(payload json.RawMessage) (any, bool)) {
 	s.mu.Lock()
@@ -96,7 +102,10 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	if _, _, err := ws.Read(ctx); err != nil { // the hello
 		return
 	}
-	if ws.Write(ctx, websocket.MessageText, []byte(s.welcome)) != nil {
+	s.mu.Lock()
+	welcome := s.welcome
+	s.mu.Unlock()
+	if ws.Write(ctx, websocket.MessageText, []byte(welcome)) != nil {
 		return
 	}
 	for {
@@ -120,6 +129,12 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// answerWith answers request id with result.
+func (s *standIn) answerWith(ctx context.Context, ws *websocket.Conn, id string, result any) bool {
+	b, _ := json.Marshal(map[string]any{"type": "response", "id": id, "payload": result})
+	return ws.Write(ctx, websocket.MessageText, b) == nil
 }
 
 // answer answers one request from methods; a method it doesn't know fails.
