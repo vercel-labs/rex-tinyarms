@@ -1,4 +1,6 @@
-// Package rex calls the rex CLI and reads its JSON answers.
+// Package rex talks to the Rex server: over its socket from background
+// processes, through the rex CLI from commands you run (which may start a
+// server) and wherever $TINYARMS_REX stands in for Rex.
 package rex
 
 import (
@@ -7,33 +9,87 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/vercel-labs/rex-tinyarms/internal/run"
 )
 
-// Rex is the Rex server tinyarms talks to, through the rex CLI.
+// Rex is the Rex server tinyarms talks to.
 type Rex struct {
 	// Run runs rex with args and returns its stdout, with rex's errors shown
 	// on our stderr if showErrors is set. ok is false if rex failed. Tests
 	// replace it with a stand-in.
 	Run func(showErrors bool, args ...string) (out []byte, ok bool)
+
+	// sock, if set, is the connection the methods that background processes
+	// use go over instead of Run. It's dialed on first use, and again once a
+	// connection has ended.
+	sock *socket
 }
 
-// New is the real Rex. A background process passes --autostart=false to
-// every command: it must never start a Rex server, whose empty session list
-// would look like every tab had closed.
+type socket struct {
+	mu    sync.Mutex
+	conn  *Conn
+	fixed bool // conn is the only one: never dial another
+}
+
+// New is the real Rex. A background process talks to the server over its
+// socket, which never starts a server: an empty session list from a server
+// just started would look like every tab had closed. Where $TINYARMS_REX
+// stands in for rex, it runs that instead, with --autostart=false.
 func New(background bool) *Rex {
 	var flags []string
 	if background {
 		flags = []string{"--autostart=false"}
 	}
-	return &Rex{Run: func(showErrors bool, args ...string) ([]byte, bool) {
+	r := &Rex{Run: func(showErrors bool, args ...string) ([]byte, bool) {
 		cmd := exec.Command(Bin(), append(append([]string{}, flags...), args...)...)
 		if showErrors {
 			cmd.Stderr = os.Stderr
 		}
 		return run.Output(cmd)
 	}}
+	if background && os.Getenv("TINYARMS_REX") == "" {
+		r.sock = &socket{}
+	}
+	return r
+}
+
+// Over is this Rex talking over c alone: once c ends, every call fails.
+func (r *Rex) Over(c *Conn) *Rex {
+	return &Rex{Run: r.Run, sock: &socket{conn: c, fixed: true}}
+}
+
+// conn is the socket's connection, or nil if no server answers.
+func (r *Rex) conn() *Conn {
+	s := r.sock
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn != nil {
+		select {
+		case <-s.conn.Done():
+			if !s.fixed {
+				s.conn = nil
+			}
+		default:
+		}
+	}
+	if s.conn == nil && !s.fixed {
+		s.conn, _ = Dial(false)
+	}
+	return s.conn
+}
+
+// api calls a server method over the socket.
+func (r *Rex) api(method string, payload, out any) bool {
+	c := r.conn()
+	return c != nil && c.Call(method, payload, out)
+}
+
+// block calls a terminal pane's method over the socket.
+func (r *Rex) block(sid, bid, method string, out any) bool {
+	return r.api("com.superlogical.terminal."+method,
+		map[string]any{"session_id": sid, "block_id": bid, "args": struct{}{}}, out)
 }
 
 // Bin is the rex command: $TINYARMS_REX, which tests point at failing stubs
@@ -114,6 +170,12 @@ func (w Window) Blocks() []string {
 // of sessions.
 func (r *Rex) Sessions() ([]Session, bool) {
 	var v struct{ Sessions *[]Session }
+	if r.sock != nil {
+		if !r.api("session.list", struct{}{}, &v) || v.Sessions == nil {
+			return nil, false
+		}
+		return *v.Sessions, true
+	}
 	if !r.call(&v, false, "ls", "--json") || v.Sessions == nil {
 		return nil, false
 	}
@@ -133,6 +195,10 @@ func Listed(sessions []Session, sid string) bool {
 // Windows is `rex window ls` for a session. ok is false if rex failed or
 // the answer has no list of windows.
 func (r *Rex) Windows(sid string) ([]Window, bool) {
+	if r.sock != nil {
+		v, ok := r.SessionView(sid)
+		return v.Windows, ok
+	}
 	var v struct{ Windows *[]Window }
 	if !r.call(&v, false, "window", "ls", "-s", sid, "--json") || v.Windows == nil {
 		return nil, false
@@ -150,8 +216,10 @@ func FindWindow(windows []Window, wid string) (Window, bool) {
 	return Window{}, false
 }
 
-// View is a session's `session.view`.
+// View is a session's `session.view`. Its Revision goes up with every
+// change.
 type View struct {
+	Revision       int64    `json:"revision"`
 	ActiveWindowID string   `json:"active_window_id"`
 	Windows        []Window `json:"windows"`
 }
@@ -159,6 +227,9 @@ type View struct {
 // SessionView asks a session for its view.
 func (r *Rex) SessionView(sid string) (View, bool) {
 	var v View
+	if r.sock != nil {
+		return v, r.api("session.view", map[string]string{"session_id": sid}, &v)
+	}
 	return v, r.call(&v, false, "api", "call", "-s", sid, "session.view", "{}")
 }
 
@@ -190,6 +261,9 @@ func (p Process) Cwd() string {
 // PaneProcess asks a pane what it's running. ok is false if it can't answer.
 func (r *Rex) PaneProcess(sid, bid string) (Process, bool) {
 	var p Process
+	if r.sock != nil {
+		return p, r.block(sid, bid, "process", &p)
+	}
 	return p, r.call(&p, false, "block", "call", "-s", sid, "-b", bid, "process", "{}")
 }
 
@@ -205,6 +279,9 @@ func (r *Rex) ProgramStatus(sid, bid string) ([]Status, bool) {
 	var v struct {
 		Records []Status `json:"records"`
 	}
+	if r.sock != nil {
+		return v.Records, r.block(sid, bid, "program_status", &v)
+	}
 	return v.Records, r.call(&v, false, "block", "call", "-s", sid, "-b", bid, "program_status", "{}")
 }
 
@@ -212,6 +289,10 @@ func (r *Rex) ProgramStatus(sid, bid string) ([]Status, bool) {
 func (r *Rex) InstanceID() string {
 	var v struct {
 		InstanceID string `json:"instance_id"`
+	}
+	if r.sock != nil {
+		r.api("server.status", struct{}{}, &v)
+		return v.InstanceID
 	}
 	r.call(&v, false, "whoami", "--json")
 	return v.InstanceID
@@ -247,10 +328,18 @@ func (r *Rex) NewSession(label, windowLabel, dir string, command []string) (sid,
 func (r *Rex) quiet(args ...string) bool { _, ok := r.Run(false, args...); return ok }
 
 // RenameSession relabels a session.
-func (r *Rex) RenameSession(sid, label string) bool { return r.quiet("session", "rename", sid, label) }
+func (r *Rex) RenameSession(sid, label string) bool {
+	if r.sock != nil {
+		return r.api("session.set_label", map[string]string{"session_id": sid, "label": label}, nil)
+	}
+	return r.quiet("session", "rename", sid, label)
+}
 
 // RenameWindow relabels a tab.
 func (r *Rex) RenameWindow(sid, wid, label string) bool {
+	if r.sock != nil {
+		return r.api("session.set_window_label", map[string]string{"session_id": sid, "window_id": wid, "label": label}, nil)
+	}
 	return r.quiet("window", "rename", "-s", sid, wid, label)
 }
 
@@ -258,7 +347,12 @@ func (r *Rex) RenameWindow(sid, wid, label string) bool {
 func (r *Rex) CloseWindow(sid, wid string) bool { return r.quiet("window", "close", "-s", sid, wid) }
 
 // KillSession closes a session and everything in it.
-func (r *Rex) KillSession(sid string) bool { return r.quiet("kill", sid) }
+func (r *Rex) KillSession(sid string) bool {
+	if r.sock != nil {
+		return r.api("session.destroy", map[string]string{"session_id": sid}, nil)
+	}
+	return r.quiet("kill", sid)
+}
 
 // Send types text into a pane.
 func (r *Rex) Send(sid, bid, text string) bool {
@@ -300,19 +394,38 @@ func Shell(wid string, bounds []float64, label, dir string, command []string) Ne
 // OpenLayer opens a floating pane and returns its layer's id, "" if Rex
 // didn't say. ok is false if it wasn't opened. Rex's errors are shown.
 func (r *Rex) OpenLayer(sid string, l NewLayer) (layer string, ok bool) {
+	var v struct {
+		LayerID string `json:"layer_id"`
+	}
+	if r.sock != nil {
+		var out json.RawMessage
+		if !r.api("session.new_layer", withSession(sid, l), &out) {
+			return "", false
+		}
+		_ = json.Unmarshal(out, &v) // the pane is open either way; only its id can be missing
+		return v.LayerID, true
+	}
 	out, ok := r.Run(true, "api", "call", "-s", sid, "session.new_layer", Compact(l))
 	if !ok {
 		return "", false
-	}
-	var v struct {
-		LayerID string `json:"layer_id"`
 	}
 	_ = json.Unmarshal(out, &v) // the pane is open either way; only its id can be missing
 	return v.LayerID, true
 }
 
+// withSession is a method's arguments v, an object, with session_id added.
+func withSession(sid string, v any) map[string]any {
+	var m map[string]any
+	_ = json.Unmarshal([]byte(Compact(v)), &m) // v is one of the structs above, which always encode
+	m["session_id"] = sid
+	return m
+}
+
 // Minimize minimizes a floating pane. Rex's errors are shown.
 func (r *Rex) Minimize(sid, layer string) bool {
+	if r.sock != nil {
+		return r.api("session.set_layer_state", map[string]string{"session_id": sid, "layer_id": layer, "state": "minimized"}, nil)
+	}
 	_, ok := r.Run(true, "api", "call", "-s", sid, "session.set_layer_state",
 		Compact(map[string]string{"layer_id": layer, "state": "minimized"}))
 	return ok
