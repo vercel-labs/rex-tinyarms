@@ -132,6 +132,30 @@ func TestRenameIsAdopted(t *testing.T) {
 	if got := renamedTo(s); len(got) != 1 || got[0] != "⎇ mine 🕒" {
 		t.Errorf("renames %q", got)
 	}
+	// Another tab's rename, in this session or another, costs no call.
+	s.calls = nil
+	w.handle(rex.Event{Type: "window_label_changed", Session: "s1", Window: "w2"})
+	w.handle(rex.Event{Type: "window_label_changed", Session: "s9", Window: "w1"})
+	if len(s.calls) != 0 {
+		t.Errorf("renaming other tabs made calls: %q", s.calls)
+	}
+}
+
+// A dropped event may have been a close or an agent's report: the tabs
+// are reconciled, and agents' states read again.
+func TestDroppedEventReadsAgain(t *testing.T) {
+	s := &standIn{answers: map[string]string{whoami: inst, ls: noSession, view("s1"): oneTab,
+		"block call -s s1 -b b1 program_status {}": `{"records":[]}`}}
+	a := testApp(t, s)
+	noteServer(t, a)
+	r := sleepy(t, a)
+	a.newWatcher().handle(rex.Event{Type: "event_dropped"})
+	if s.called("block call -s s1 -b b1 program_status") != 1 {
+		t.Errorf("agents' states weren't read again: %q", s.calls)
+	}
+	if got := status(t, r); got != "archived" {
+		t.Errorf("a tab gone when an event was dropped is %s", got)
+	}
 }
 
 // A close event only starts a reconcile, which asks Rex: a tab Rex still

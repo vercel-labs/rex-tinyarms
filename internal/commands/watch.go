@@ -196,15 +196,19 @@ func (w *watcher) handle(e rex.Event) {
 		w.labelRepoSessions([]rex.Session{{ID: e.Session, Label: e.Label}})
 		w.snapshotSoon()
 	case "window_label_changed":
-		w.readView(e.Session)
-		if r := w.workspaceIn(e.Session, e.Window); r != nil {
+		if r := w.workspaceIn(e.Session, e.Window); r != nil { // other tabs cost no call
+			w.readView(e.Session)
 			w.relabel(r, false)
 		}
 		w.snapshotSoon()
 	case "event_dropped":
+		// Whatever it said is read again: a close it may have been is
+		// reconciled, and agents' states are read where they are.
 		if _, seen := w.views[e.Session]; seen {
 			w.readView(e.Session)
 		}
+		w.resync()
+		w.reconcile(w.readTabs())
 	case "program_status_changed":
 		w.agentReported(e.Session, e.Block, e.Status)
 	}
