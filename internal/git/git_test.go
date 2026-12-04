@@ -100,6 +100,9 @@ func TestInProgress(t *testing.T) {
 	if _, ok := InProgress(t.TempDir()); ok {
 		t.Error("a folder outside any repo answered")
 	}
+	if w := Saved("git", r, "main"); w.State != Unsaved || w.Op != "merge" || len(w.Changes) != 0 || w.Unpushed != 0 {
+		t.Errorf("merging, otherwise clean = %+v", w)
+	}
 }
 
 func TestDefaultBranchAndHolder(t *testing.T) {

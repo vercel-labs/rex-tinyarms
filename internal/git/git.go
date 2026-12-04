@@ -211,15 +211,17 @@ const (
 // Work is what deleting a folder would lose.
 type Work struct {
 	State    State
+	Op       string   // the operation in progress (rebase, merge, cherry-pick, revert), "" for none
 	Changes  []string // uncommitted changes, as git status --porcelain lists them
 	Unpushed int      // commits not on the upstream, or not on origin/<base> if there's none
 	Upstream bool     // the branch has an upstream
 }
 
-// Saved says what deleting dir would lose. Uncommitted changes and unpushed
-// commits count. Commits on a branch with no upstream count against
-// origin/<base>; when that's missing, there's nothing to compare against, so
-// it's Unknown. g is the git to run ($TINYARMS_GIT in tests).
+// Saved says what deleting dir would lose. Uncommitted changes, unpushed
+// commits and an operation in progress count. Commits on a branch with no
+// upstream count against origin/<base>; when that's missing, there's nothing
+// to compare against, so it's Unknown. g is the git to run ($TINYARMS_GIT in
+// tests).
 func Saved(g, dir, base string) Work {
 	unknown := Work{State: Unknown}
 	status, ok := run.Output(exec.Command(g, "-C", dir, "status", "--porcelain"))
@@ -227,6 +229,9 @@ func Saved(g, dir, base string) Work {
 		return unknown
 	}
 	var w Work
+	if w.Op, ok = InProgress(dir); !ok {
+		return unknown
+	}
 	for _, l := range strings.Split(run.Trim(status), "\n") {
 		if l != "" {
 			w.Changes = append(w.Changes, l)
@@ -247,7 +252,7 @@ func Saved(g, dir, base string) Work {
 	}
 	w.Unpushed = n
 	w.State = Clean
-	if len(w.Changes) > 0 || n > 0 {
+	if len(w.Changes) > 0 || n > 0 || w.Op != "" {
 		w.State = Unsaved
 	}
 	return w
