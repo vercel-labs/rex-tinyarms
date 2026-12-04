@@ -260,10 +260,12 @@ func (t *Tracker) Ended(log string) bool {
 	if err != nil {
 		return n.State == "finished"
 	}
-	if n.State == "finished" {
-		return st.ModTime().Unix() <= n.At+Grace // resumed if it has written since
+	// Quiet wins over everything else, so this process and the pane agree
+	// even when the pane saw less of the news.
+	if time.Now().Unix()-st.ModTime().Unix() > Dormant {
+		return true
 	}
-	return time.Now().Unix()-st.ModTime().Unix() > Dormant
+	return n.State == "finished" && st.ModTime().Unix() <= n.At+Grace // resumed if it has written since
 }
 
 // Subagents lists the subagent transcripts of the running sessions in dir.

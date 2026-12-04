@@ -191,6 +191,14 @@ func TestTrackerEnded(t *testing.T) {
 	if tr.Ended(log) {
 		t.Error("written after the finished news, but taken as ended")
 	}
+	// Written after the news, but not for an hour: ended, as its pane,
+	// which may not have seen the news, also decides.
+	quietResumed := now.Add(-(Dormant + 60) * time.Second)
+	os.Chtimes(log, quietResumed, quietResumed)
+	if !tr.Ended(log) || !NewTracker(dir, lines.NewReader()).endedFresh(log) {
+		t.Error("resumed, then quiet for longer than Dormant, but not ended")
+	}
+	os.Chtimes(log, now, now)
 	waiting := `{"type":"attachment","timestamp":"` + now.UTC().Format(time.RFC3339) + `","attachment":{"type":"queued_command","prompt":"<task-notification><task-id>a1b2c3d4e5f6a7b8c</task-id><status>completed</status><summary>Agent \"x\" is waiting on its own background work</summary></task-notification>"}}`
 	f, _ = os.OpenFile(SessionOf(log), os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString(waiting + "\n")
@@ -215,4 +223,10 @@ func copyFile(t *testing.T, from, to string) {
 		t.Fatal(err)
 	}
 	os.WriteFile(to, b, 0o644)
+}
+
+// endedFresh is Ended for a tracker that has seen no news, as a pane's does.
+func (t *Tracker) endedFresh(log string) bool {
+	t.RefreshLive()
+	return t.Ended(log)
 }
