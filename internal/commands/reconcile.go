@@ -104,8 +104,11 @@ func (t *tabs) state(sid, wid string) string {
 // dirUse says whether any process on the machine has its working directory
 // in dir: "busy", "idle", or "unknown" if lsof fails.
 func dirUse(dir string) string {
-	out, _ := run.Output(exec.Command("lsof", "-a", "-d", "cwd", "-Fn")) // lsof exits 1 when some processes can't be read
-	if len(out) == 0 {
+	// lsof exits 0 after listing the user's processes; it leaves out other
+	// users' processes without failing. After any other exit, the list may
+	// be missing a process in dir.
+	out, ok := run.Output(exec.Command("lsof", "-a", "-d", "cwd", "-Fn"))
+	if !ok {
 		return "unknown"
 	}
 	real := repos.Resolve(dir)
