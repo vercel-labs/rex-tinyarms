@@ -57,8 +57,9 @@ To update, run `git pull && ./build.sh && ./install.sh`. Rerunning is safe: it k
 | Resume agents after a restart | (popup) | `tinyarms revive` |
 | Add Repo to Workspaces | (palette) | `tinyarms repo add PATH...` |
 | List workspaces | | `tinyarms list` |
+| Show the version | | `tinyarms --version` |
 
-New Workspace's repo picker lists the repos you added; `tinyarms repo ls` and `tinyarms repo rm` manage them, and typing a folder path into the picker adds one. Each repo has a key made from its path, such as `Vercel-vercel` for `~/Vercel/vercel`, so two repos with the same folder name never mix. On the command line, a repo is its key, its path, or its folder name when only one repo has it. The picker and the Restore list take arrow keys, clicks (double-click to pick) and typing to filter.
+New Workspace's repo picker lists the repos you added; `tinyarms repo ls` and `tinyarms repo rm` manage them, and typing a folder path into the picker adds one. Each repo has a key made from its path, such as `Vercel-vercel` for `~/Vercel/vercel`, so two repos with the same folder name never mix. On the command line, a repo is its key, its path, or its folder name when only one repo has it. The picker and the Restore list take arrow keys, clicks (double-click to pick) and typing to filter. Each popup shows the tinyarms version and commit, dimmed, on its first line.
 
 ### New Workspace
 

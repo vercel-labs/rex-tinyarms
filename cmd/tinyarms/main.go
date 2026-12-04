@@ -21,6 +21,7 @@ const help = `tinyarms: coding agents side by side in Rex, each in its own git w
   tinyarms repo add PATH...          add repos to the New Workspace picker
   tinyarms repo rm KEY|NAME|PATH     remove a repo from the picker
   tinyarms repo ls                   list the picker's repos and their keys
+  tinyarms version                   print tinyarms's version and commit (also --version)
 
 Settings (environment):
   TINYARMS_HOME         where workspaces live (default ~/rex-workspaces)
@@ -37,6 +38,11 @@ func dispatch(args []string) commands.Status {
 	cmd := "help"
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]
+	}
+	switch cmd {
+	case "version", "--version":
+		fmt.Println(commands.Version())
+		return commands.Status{}
 	}
 	var background bool
 	switch cmd {

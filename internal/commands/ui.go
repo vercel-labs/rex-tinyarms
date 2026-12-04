@@ -40,6 +40,7 @@ func (a *App) UI(args []string) Status {
 		}()
 	}
 	fmt.Printf("\x1b]2;tinyarms %s\a\n", sub)
+	showVersion()
 	var st Status
 	switch sub {
 	case "new":
