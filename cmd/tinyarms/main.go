@@ -44,6 +44,10 @@ func dispatch(args []string) commands.Status {
 		fmt.Println(commands.Version())
 		return commands.Status{}
 	}
+	if asksForHelp(args) {
+		fmt.Print(help)
+		return commands.Status{}
+	}
 	var background bool
 	switch cmd {
 	case "watch", "reconcile", "snapshot", "refresh", "spare", "start", "revive-prompt", "subagents", "subagent-view":
@@ -100,4 +104,18 @@ func dispatch(args []string) commands.Status {
 		return commands.Status{Code: 1, Msg: fmt.Sprintf("unknown command '%s' (see tinyarms help)", cmd)}
 	}
 	return commands.Status{}
+}
+
+// asksForHelp says whether a command's arguments include -h or --help, other
+// than as the value of an option that takes one.
+func asksForHelp(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--agent", "--prompt":
+			i++
+		case "-h", "--help":
+			return true
+		}
+	}
+	return false
 }
