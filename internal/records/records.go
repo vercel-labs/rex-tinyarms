@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,7 +58,7 @@ func Parse(file string, b []byte) (*Record, error) {
 		if err := dec.Decode(&v); err != nil {
 			return nil, err
 		}
-		r.put(t.(string), v)
+		r.put(t.(string), v) // a key in an object is always a string
 	}
 	return r, nil
 }
@@ -85,13 +86,13 @@ func (r *Record) Str(k string) string {
 	return string(v)
 }
 
-// Has is true if the field is there and not null or false, as jq's `//` sees it.
+// Has is true if the field is set: there, and not null.
 func (r *Record) Has(k string) bool {
 	v, ok := r.vals[k]
-	return ok && string(v) != "null" && string(v) != "false"
+	return ok && string(v) != "null"
 }
 
-// Or is the field, or other's if it's null or missing (jq's `.k // .other`).
+// Or is the field, or other's if it isn't set.
 func (r *Record) Or(k, other string) string {
 	if r.Has(k) {
 		return r.Str(k)
@@ -99,30 +100,33 @@ func (r *Record) Or(k, other string) string {
 	return r.Str(other)
 }
 
-// Set changes a field, adding it at the end if it's new. nil sets null.
-func (r *Record) Set(k string, v any) {
-	r.put(k, marshal(v))
-}
+// SetString sets a field to a string, adding it at the end if it's new.
+func (r *Record) SetString(k, v string) { r.put(k, quote(v)) }
 
-func marshal(v any) json.RawMessage {
+// SetInt sets a field to a number.
+func (r *Record) SetInt(k string, n int) { r.put(k, json.RawMessage(strconv.Itoa(n))) }
+
+// SetNull sets a field to null.
+func (r *Record) SetNull(k string) { r.put(k, json.RawMessage("null")) }
+
+// quote is s as a JSON string, as jq writes it: <, > and & as they are.
+func quote(s string) json.RawMessage {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		panic(err) // only strings, numbers and nil are set
-	}
+	_ = enc.Encode(s) // a string always encodes
 	return bytes.TrimRight(b.Bytes(), "\n")
 }
 
 // JSON is the record as jq prints it: indented by two spaces.
-func (r *Record) JSON() []byte {
+func (r *Record) JSON() ([]byte, error) {
 	var c bytes.Buffer
 	c.WriteByte('{')
 	for i, k := range r.keys {
 		if i > 0 {
 			c.WriteByte(',')
 		}
-		c.Write(marshal(k))
+		c.Write(quote(k))
 		c.WriteByte(':')
 		c.Write(r.vals[k])
 	}
@@ -131,17 +135,23 @@ func (r *Record) JSON() []byte {
 }
 
 // Indent formats JSON text as jq does, with a final newline.
-func Indent(b []byte) []byte {
+func Indent(b []byte) ([]byte, error) {
 	var out bytes.Buffer
 	if err := json.Indent(&out, b, "", "  "); err != nil {
-		panic(err) // the text was made from valid JSON
+		return nil, err
 	}
 	out.WriteByte('\n')
-	return out.Bytes()
+	return out.Bytes(), nil
 }
 
 // Write saves a record, replacing the file in one step.
-func (r *Record) Write() error { return WriteFile(r.File, r.JSON()) }
+func (r *Record) Write() error {
+	b, err := r.JSON()
+	if err != nil {
+		return err
+	}
+	return WriteFile(r.File, b)
+}
 
 // WriteFile replaces a file in one step: written aside, then moved over it.
 func WriteFile(file string, b []byte) error {
@@ -178,9 +188,8 @@ func lockRecords(file string) (*lock.Lock, error) {
 	return l, nil
 }
 
-// Update changes fields of the record in file as it is now, under the
-// records lock. Fields are name, value pairs.
-func Update(file string, fields ...any) error {
+// Update changes the record in file as it is now, under the records lock.
+func Update(file string, change func(*Record)) error {
 	l, err := lockRecords(file)
 	if err != nil {
 		return err
@@ -190,9 +199,7 @@ func Update(file string, fields ...any) error {
 	if !ok {
 		return fmt.Errorf("couldn't read %s", file)
 	}
-	for i := 0; i+1 < len(fields); i += 2 {
-		r.Set(fields[i].(string), fields[i+1])
-	}
+	change(r)
 	return r.Write()
 }
 

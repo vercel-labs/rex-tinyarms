@@ -1,9 +1,9 @@
 package commands
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -21,46 +21,56 @@ import (
 // Start starts the background processes in their own sessions. Processes
 // Rex starts from init.lua can be killed by Rex later, so the config calls
 // this instead. Each exits at once if a copy is already running.
-func Start() error {
-	reviveCheck()
-	if exists(reviveFile) {
-		run.Detach(self, "revive-prompt")
+func (a *App) Start() Status {
+	if exists(a.snapshot()) {
+		if inst := a.rex.InstanceID(); inst != "" {
+			a.reviveCheck(inst)
+		}
 	}
-	run.Detach(self, "watch")
-	run.Detach(self, "events")
+	if exists(a.revive()) {
+		run.Detach(a.self, "revive-prompt")
+	}
+	run.Detach(a.self, "watch")
+	run.Detach(a.self, "events")
 	if os.Getenv("TINYARMS_SUBAGENTS") == "1" {
-		run.Detach(self, "subagents")
+		run.Detach(a.self, "subagents")
 	} else {
-		stopSubagents()
+		a.stopSubagents()
 	}
-	return nil
+	return Status{}
 }
 
 // Watch runs every round of background upkeep, once a minute. One instance.
-func Watch() error {
-	if _, ok := onlyOne("watch"); !ok {
-		return nil
+func (a *App) Watch() Status {
+	if _, ok := a.onlyOne("watch"); !ok {
+		return Status{}
 	}
-	pidfile := stateDir + "/watch.pid"
+	pidfile := a.state + "/watch.pid"
 	pid := fmt.Sprint(os.Getpid())
-	os.WriteFile(pidfile, []byte(pid+"\n"), 0o644)
+	if err := writeLine(pidfile, pid); err != nil {
+		return failure(err)
+	}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		<-sigs
 		if readTrim(pidfile) == pid {
-			os.Remove(pidfile)
+			os.Remove(pidfile) // exiting either way
 		}
 		os.Exit(1)
 	}()
+	b := badges{}
 	for {
-		run.Detach(self, "events") // a no-op if it's already running
-		Reconcile()
-		pruneDeadRecords()
-		Snapshot()
-		Refresh()
-		for _, r := range listRepos() {
-			Spare([]string{r})
+		run.Detach(a.self, "events") // a no-op if it's already running
+		t := a.readTabs()
+		a.reconcile(t)
+		a.pruneDeadRecords()
+		a.saveSnapshot(t)
+		a.refresh(b, t)
+		for _, r := range a.listRepos() {
+			if st := a.Spare([]string{r}); st.Msg != "" {
+				a.logf("ready checkout of %s: %s", r, st.Msg)
+			}
 		}
 		time.Sleep(seconds("TINYARMS_REFRESH_SECONDS", 60))
 	}
@@ -76,29 +86,22 @@ func Watch() error {
 // every 2 seconds, so everything is read once, incrementally, and remembered.
 
 type subagentWatch struct {
+	*App
 	claude   *claude.Tracker
 	fx       *fx.Tracker
-	fxHome   string
 	newsRead map[string]bool // session transcripts read this pass
 }
 
-func newSubagentWatch() *subagentWatch {
+func (a *App) newSubagentWatch() *subagentWatch {
 	r := lines.NewReader()
-	return &subagentWatch{claude: claude.NewTracker(claudeDir, r), fx: fx.NewTracker(r), fxHome: env("FX_HOME", home+"/.fx")}
+	return &subagentWatch{App: a, claude: claude.NewTracker(a.paths.claude, r), fx: fx.NewTracker(r)}
 }
 
 func isFx(log string) bool { return filepath.Base(log) == "log.jsonl" }
 
-func (s *subagentWatch) ended(log string) bool {
-	if isFx(log) {
-		return s.fx.Ended(log)
-	}
-	return s.claude.Ended(log)
-}
-
 // shownFile records that a subagent has a pane (or had one you closed).
-func shownFile(wid, log string) string {
-	d := stateDir + "/subagents/" + strings.TrimPrefix(wid, "window:") + "/"
+func (a *App) shownFile(wid, log string) string {
+	d := a.state + "/subagents/" + strings.TrimPrefix(wid, "window:") + "/"
 	if isFx(log) {
 		return d + "fx-" + filepath.Base(filepath.Dir(log))
 	}
@@ -106,11 +109,12 @@ func shownFile(wid, log string) string {
 }
 
 // running lists the transcripts of the subagents running in dir that don't
-// have a pane, among Claude's and these recent fx logs. Cheap checks first: most candidates are long over.
+// have a pane, among Claude's and these recent fx logs. Cheap checks first:
+// most candidates are long over.
 func (s *subagentWatch) running(dir, wid string, fxLogs []string) []string {
 	var found []string
 	for _, log := range s.claude.Subagents(dir) {
-		if exists(shownFile(wid, log)) {
+		if exists(s.shownFile(wid, log)) {
 			continue
 		}
 		if session := claude.SessionOf(log); !s.newsRead[session] {
@@ -122,7 +126,7 @@ func (s *subagentWatch) running(dir, wid string, fxLogs []string) []string {
 		}
 	}
 	for _, log := range fxLogs {
-		if s.fx.Workspace(log) != dir || exists(shownFile(wid, log)) {
+		if s.fx.Workspace(log) != dir || exists(s.shownFile(wid, log)) {
 			continue
 		}
 		s.fx.NoteTurns(log, s.fx.Lines.New(log, fx.TurnPattern))
@@ -144,138 +148,135 @@ func subagentTitle(log string) string {
 // and exits (closing the pane) once the subagent has ended, removing SHOWN so
 // that a resumed subagent gets a new pane. A pane you close is killed, so
 // SHOWN stays and that subagent gets no other.
-func SubagentView(args []string) error {
+func (a *App) SubagentView(args []string) Status {
 	if len(args) < 2 {
-		return nil
+		return Status{}
 	}
 	log, shown := args[0], args[1]
-	s := newSubagentWatch()
-	render, session := claude.Render, ""
 	fmt.Printf("\x1b[1m%s\x1b[0m\n", subagentTitle(log))
+	r := lines.NewReader()
+	show := func(l []string, render func(string) []string) {
+		for _, line := range l {
+			for _, out := range render(line) {
+				fmt.Println(out)
+			}
+		}
+	}
 	if isFx(log) {
-		render = fx.Render
+		t := fx.NewTracker(r)
+		for {
+			l := r.New(log, nil)
+			show(l, fx.Render)
+			t.NoteTurns(log, l)
+			if t.Ended(log) {
+				break
+			}
+			time.Sleep(time.Second)
+		}
 	} else {
-		// Only news from now on: it was running when this pane opened.
-		session = claude.SessionOf(log)
-		s.claude.Lines.Skip(session)
-	}
-	for {
-		if l := s.claude.Lines.New(log, nil); len(l) > 0 {
-			for _, line := range l {
-				for _, out := range render(line) {
-					fmt.Println(out)
-				}
+		t := claude.NewTracker(a.paths.claude, r)
+		session := claude.SessionOf(log)
+		r.Skip(session) // only news from now on: it was running when this pane opened
+		for {
+			show(r.New(log, nil), claude.Render)
+			t.RefreshLive()
+			t.ReadNews(session)
+			if t.Ended(log) {
+				break
 			}
-			if session == "" {
-				s.fx.NoteTurns(log, l)
-			}
+			time.Sleep(time.Second)
 		}
-		if session != "" {
-			s.claude.RefreshLive()
-			s.claude.ReadNews(session)
-		}
-		if s.ended(log) {
-			break
-		}
-		time.Sleep(time.Second)
 	}
-	os.Remove(shown)
+	if err := os.Remove(shown); err != nil {
+		fmt.Printf("\n\x1b[31m%v\x1b[39m", err)
+	}
 	fmt.Print("\n\x1b[32m✓ ended\x1b[39m\n")
 	time.Sleep(3 * time.Second)
-	return nil
+	return Status{}
 }
 
-type layerBlock struct {
-	Block struct {
-		Flavor  string `json:"flavor"`
-		Label   string `json:"label"`
-		Options struct {
-			Cwd     string   `json:"cwd,omitempty"`
-			Command []string `json:"command"`
-		} `json:"options"`
-	} `json:"block"`
-}
-
-// showSubagent gives a subagent its own floating pane in its tab,
-// minimized: Rex lines up minimized panes itself, and you open the ones you
-// want to watch.
-func (s *subagentWatch) show(sid, wid, log, shown string) bool {
-	var b layerBlock
-	b.Block.Flavor = "com.superlogical.terminal.shell"
-	b.Block.Label = "◇ " + subagentTitle(log)
+// show gives a subagent its own floating pane in its tab, minimized: Rex
+// lines up minimized panes itself, and you open the ones you want to watch.
+// shown is made first, so the pane's program can remove it however early it
+// ends, and is removed if no pane opened.
+func (s *subagentWatch) show(sid, wid, log, shown string) {
+	if err := os.MkdirAll(filepath.Dir(shown), 0o755); err != nil {
+		s.logf("subagent pane for %s: %v", log, err)
+		return
+	}
+	if err := touch(shown); err != nil {
+		s.logf("subagent pane for %s: %v", log, err)
+		return
+	}
 	// The pane runs in Rex's environment, so it gets the agent folders this
 	// process reads; otherwise it would look in the defaults.
-	b.Block.Options.Command = []string{"env", "CLAUDE_CONFIG_DIR=" + claudeDir, "FX_HOME=" + s.fxHome, self, "subagent-view", log, shown}
-	windows, _ := rex.Windows(sid)
-	if _, ok := rex.FindWindow(windows, wid); !ok {
-		return false
+	cmd := []string{"env", "CLAUDE_CONFIG_DIR=" + s.paths.claude, "FX_HOME=" + s.paths.fx, s.self, "subagent-view", log, shown}
+	l := rex.Shell(wid, []float64{0.5, 0.05, 0.48, 0.9}, "◇ "+subagentTitle(log), "", cmd)
+	layer, ok := s.rex.OpenLayer(sid, l)
+	if !ok {
+		if err := os.Remove(shown); err != nil { // no pane: try again next pass
+			s.logf("subagent pane for %s: %v", log, err)
+		}
+		return
 	}
-	out, ok := rex.OutputShowingErrors("api", "call", "-s", sid, "session.new_layer", rex.Compact(struct {
-		WindowID string     `json:"window_id"`
-		Bounds   []float64  `json:"bounds"`
-		Layout   layerBlock `json:"layout"`
-	}{wid, []float64{0.5, 0.05, 0.48, 0.9}, b}))
-	var v struct {
-		LayerID string `json:"layer_id"`
+	// Without the layer's id it can't be minimized, but it's open: shown
+	// stays, so it isn't opened again.
+	if layer == "" || !s.rex.Minimize(sid, layer) {
+		s.logf("subagent pane for %s: opened, but couldn't minimize it", log)
 	}
-	if !ok || json.Unmarshal(out, &v) != nil {
-		return false
-	}
-	layer := v.LayerID
-	if layer == "" {
-		layer = "null"
-	}
-	rex.QuietOut("api", "call", "-s", sid, "session.set_layer_state", rex.Compact(map[string]string{"layer_id": layer, "state": "minimized"}))
-	return true
 }
 
-// once gives each running subagent without a pane one.
+// once gives each running subagent without a pane one, in tabs Rex lists.
 func (s *subagentWatch) once() {
-	dir := stateDir + "/subagents"
-	os.MkdirAll(dir, 0o755)
-	files := allRecords()
-	if len(files) == 0 {
+	dir := s.state + "/subagents"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		s.logf("subagent panes: %v", err)
+		return
+	}
+	list := s.active()
+	if len(list) == 0 {
 		return
 	}
 	s.claude.RefreshLive()
 	s.newsRead = map[string]bool{}
-	fxLogs := fx.Recent(s.fxHome)
+	fxLogs := fx.Recent(s.paths.fx)
+	t := s.readTabs()
 	live := map[string]bool{}
-	for _, f := range files {
-		r := record(f)
-		if r.Str("status") != "active" || r.Str("window_id") == "" {
+	for _, r := range list {
+		sid, wid := r.Str("session_id"), r.Str("window_id")
+		live[strings.TrimPrefix(wid, "window:")] = true
+		logs := s.running(r.Str("path"), wid, fxLogs)
+		if len(logs) == 0 || t.state(sid, wid) != "open" {
 			continue
 		}
-		sid, wid, path := r.Str("session_id"), r.Str("window_id"), r.Str("path")
-		live[strings.TrimPrefix(wid, "window:")] = true
-		for _, log := range s.running(path, wid, fxLogs) {
-			shown := shownFile(wid, log)
-			os.MkdirAll(filepath.Dir(shown), 0o755)
-			if s.show(sid, wid, log, shown) {
-				touch(shown)
-			}
+		for _, log := range logs {
+			s.show(sid, wid, log, s.shownFile(wid, log))
 		}
 	}
-	ents, _ := os.ReadDir(dir)
+	ents, _ := os.ReadDir(dir) // made above
 	for _, e := range ents {
 		if !live[e.Name()] && !strings.HasPrefix(e.Name(), ".") {
-			os.RemoveAll(dir + "/" + e.Name())
+			if err := os.RemoveAll(dir + "/" + e.Name()); err != nil {
+				s.logf("subagent panes: %v", err)
+			}
 		}
 	}
 }
 
 // Subagents keeps subagent panes up to date, every 2 seconds. One instance.
 // With --once it makes one pass.
-func Subagents(args []string) error {
-	s := newSubagentWatch()
+func (a *App) Subagents(args []string) Status {
+	s := a.newSubagentWatch()
 	if len(args) > 0 && args[0] == "--once" {
 		s.once()
-		return nil
+		return Status{}
 	}
-	if _, ok := onlyOne("subagents"); !ok {
-		return nil
+	if _, ok := a.onlyOne("subagents"); !ok {
+		return Status{}
 	}
-	os.WriteFile(stateDir+"/subagents.pid", []byte(fmt.Sprint(os.Getpid())+"\n"), 0o644)
+	if err := writeLine(a.state+"/subagents.pid", fmt.Sprint(os.Getpid())); err != nil {
+		return failure(err)
+	}
 	for {
 		s.once()
 		time.Sleep(seconds("TINYARMS_SUBAGENT_SECONDS", 2))
@@ -283,14 +284,13 @@ func Subagents(args []string) error {
 }
 
 // stopSubagents stops the subagents process, if the pid file names it.
-func stopSubagents() {
-	f := stateDir + "/subagents.pid"
-	if !exists(f) {
-		return
+func (a *App) stopSubagents() {
+	pid, err := strconv.Atoi(readTrim(a.state + "/subagents.pid"))
+	if err != nil {
+		return // none was started
 	}
-	pid := readTrim(f)
-	out, ok := run.Output("ps", "-o", "command=", "-p", pid)
-	if n, err := strconv.Atoi(pid); err == nil && ok && strings.HasSuffix(run.Trim(out), "tinyarms subagents") {
-		syscall.Kill(n, syscall.SIGTERM)
+	out, ok := run.Output(exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)))
+	if ok && strings.HasSuffix(run.Trim(out), "tinyarms subagents") {
+		syscall.Kill(pid, syscall.SIGTERM) // it may have just ended
 	}
 }

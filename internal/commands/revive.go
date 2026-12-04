@@ -3,8 +3,12 @@ package commands
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,7 +18,6 @@ import (
 	"github.com/vercel-labs/rex-tinyarms/internal/repos"
 	"github.com/vercel-labs/rex-tinyarms/internal/rex"
 	"github.com/vercel-labs/rex-tinyarms/internal/run"
-	"github.com/vercel-labs/rex-tinyarms/internal/view"
 )
 
 // ---------- resuming agents after a restart ----------
@@ -23,17 +26,11 @@ import (
 // remembers which panes were running an agent and, after a restart, offers
 // to resume each one in its pane.
 
-var (
-	snapshotFile string // panes running an agent on this server
-	reviveFile   string // the same, from before a restart, awaiting an answer
-	declinedFile string // what was declined, for `tinyarms revive` later
-)
-
 // A saved list of panes: snapshot.json, revive.json, revive.declined.json.
 type paneList struct {
-	Instance string            `json:"instance"`
-	SavedAt  string            `json:"saved_at"`
-	Panes    []json.RawMessage `json:"panes"`
+	Instance string `json:"instance"`
+	SavedAt  string `json:"saved_at"`
+	Panes    []pane `json:"panes"`
 }
 
 type pane struct {
@@ -42,39 +39,60 @@ type pane struct {
 	Where        string  `json:"where"`
 	Cwd          string  `json:"cwd"`
 	Agent        string  `json:"agent"`
-	Conversation *string `json:"conversation"`
+	Conversation *string `json:"conversation"` // null when the command line didn't say
 }
 
-func readPanes(file string) (paneList, bool) {
+// readPanes reads a saved list. ok is false if it's missing; err is set if
+// it can't be read.
+func readPanes(file string) (l paneList, ok bool, err error) {
 	b, err := os.ReadFile(file)
-	if err != nil {
-		return paneList{}, false
+	if errors.Is(err, fs.ErrNotExist) {
+		return paneList{}, false, nil
 	}
-	var l paneList
-	return l, json.Unmarshal(b, &l) == nil
+	if err != nil {
+		return paneList{}, false, err
+	}
+	if err := json.Unmarshal(b, &l); err != nil {
+		return paneList{}, false, fmt.Errorf("%s: %w", file, err)
+	}
+	return l, true, nil
+}
+
+func writePanes(file string, l paneList) error {
+	if l.Panes == nil {
+		l.Panes = []pane{}
+	}
+	b, err := json.MarshalIndent(l, "", "  ")
+	if err != nil {
+		return err
+	}
+	return records.WriteFile(file, append(b, '\n'))
 }
 
 // reviveCheck sets the saved list aside for the prompt if it came from
 // another server instance: the server restarted, and the new server's saves
-// mustn't replace it.
-func reviveCheck() {
-	// A newer restart replaces a list still waiting from an older one: what
-	// ran just before this restart is what matters.
-	if !exists(snapshotFile) {
+// mustn't replace it. A newer restart replaces a list still waiting from an
+// older one: what ran just before this restart is what matters. inst is the
+// running server's instance.
+func (a *App) reviveCheck(inst string) {
+	saved, ok, err := readPanes(a.snapshot())
+	if err != nil {
+		a.logf("can't read the saved panes: %v", err)
 		return
 	}
-	now := rex.InstanceID()
-	if now == "" {
+	if !ok {
 		return
 	}
-	saved, _ := readPanes(snapshotFile)
-	if saved.Instance == now {
+	if saved.Instance == inst {
 		return
 	}
 	if len(saved.Panes) > 0 {
-		os.Rename(snapshotFile, reviveFile)
+		err = os.Rename(a.snapshot(), a.revive())
 	} else {
-		os.Remove(snapshotFile)
+		err = os.Remove(a.snapshot())
+	}
+	if err != nil {
+		a.logf("can't set the saved panes aside: %v", err)
 	}
 }
 
@@ -88,60 +106,98 @@ func sessionSaved(label string) bool {
 	return !strings.HasPrefix(label, "tinyarms-test-")
 }
 
-func childPIDs(pid string) []string {
-	out, _ := run.Output("pgrep", "-P", pid)
-	return run.Lines(out)
+// processes is the machine's process table: each process's children and
+// command line.
+type processes struct {
+	children map[int][]int
+	args     map[int][]string
 }
 
-func processArgs(pid string) []string {
-	out, _ := run.Output("ps", "-o", "args=", "-p", pid)
-	return agents.Words(run.Trim(out))
-}
-
-// agentInPane finds the configured agent running in a pane: the pane's
-// process or one or two levels below it (workspace tabs run the agent under
-// a small wrapper).
-func agentInPane(list []agents.Agent, pid string) (agentPID, name string, ok bool) {
-	programs := agents.Programs(list)
-	pids := []string{pid}
-	children := childPIDs(pid)
-	pids = append(pids, children...)
-	for _, c := range children {
-		pids = append(pids, childPIDs(c)...)
+// readProcesses lists every process, with one ps.
+func readProcesses() (processes, bool) {
+	out, ok := run.Output(exec.Command("ps", "-axo", "pid=,ppid=,args="))
+	if !ok {
+		return processes{}, false
 	}
-	for _, p := range pids {
-		if name, ok := agents.InPane(programs, processArgs(p)); ok {
-			return p, name, true
+	return parseProcesses(string(out)), true
+}
+
+func parseProcesses(out string) processes {
+	p := processes{children: map[int][]int{}, args: map[int][]string{}}
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 2 {
+			continue
+		}
+		pid, err1 := strconv.Atoi(f[0])
+		ppid, err2 := strconv.Atoi(f[1])
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		p.children[ppid] = append(p.children[ppid], pid)
+		_, rest, _ := strings.Cut(strings.TrimLeft(l, " "), f[0])
+		_, rest, _ = strings.Cut(strings.TrimLeft(rest, " "), f[1])
+		p.args[pid] = agents.Words(strings.TrimLeft(rest, " "))
+	}
+	return p
+}
+
+// agentIn finds the configured agent running in a pane: the pane's process
+// or one or two levels below it (workspace tabs run the agent under a small
+// wrapper). It returns the agent's name and command line.
+func (p processes) agentIn(list []agents.Agent, pid int) (name string, args []string, ok bool) {
+	programs := agents.Programs(list)
+	pids := append([]int{pid}, p.children[pid]...)
+	for _, c := range p.children[pid] {
+		pids = append(pids, p.children[c]...)
+	}
+	for _, q := range pids {
+		if name, ok := agents.InPane(programs, p.args[q]); ok {
+			return name, p.args[q], true
 		}
 	}
-	return "", "", false
+	return "", nil, false
 }
 
 // Snapshot saves which panes run an agent.
-func Snapshot() { withLock("snapshot", snapshotOnce) }
+func (a *App) Snapshot() { a.saveSnapshot(a.readTabs()) }
 
-func snapshotOnce() {
-	inst := rex.InstanceID()
+// saveSnapshot is Snapshot starting from what Rex said in t.
+func (a *App) saveSnapshot(t *tabs) {
+	a.withLock("snapshot", func() {
+		a.snapshotOnce(t)
+		t = a.readTabs() // a save asked for while this one ran needs a fresh answer
+	})
+}
+
+func (a *App) snapshotOnce(t *tabs) {
+	inst := t.instance()
 	if inst == "" {
 		return
 	}
-	if old, _ := readPanes(snapshotFile); exists(snapshotFile) && old.Instance != inst {
-		reviveCheck()
+	a.reviveCheck(inst)
+	prev, _, err := readPanes(a.snapshot())
+	if err != nil {
+		a.logf("can't read the saved panes: %v", err)
+		return
 	}
-	sessions, ok := rex.Sessions()
+	sessions, ok := t.list()
 	if !ok {
 		return
 	}
-	list := loadAgents()
-	prev, _ := readPanes(snapshotFile)
-	var panes []json.RawMessage
+	procs, ok := readProcesses()
+	if !ok {
+		return
+	}
+	list := a.loadAgents()
+	var panes []pane
 	for _, s := range sessions {
 		if !sessionSaved(s.Label) {
 			continue
 		}
 		// A session that can't be read aborts the save: a partial list is
 		// worse than the last one. A pane that can't answer keeps its last entry.
-		view, ok := rex.SessionView(s.ID)
+		view, ok := a.rex.SessionView(s.ID)
 		if !ok {
 			return
 		}
@@ -151,154 +207,164 @@ func snapshotOnce() {
 					continue
 				}
 				for _, b := range l.Blocks {
-					p, ok := rex.PaneProcess(s.ID, b.ID)
+					p, ok := a.rex.PaneProcess(s.ID, b.ID)
 					if !ok {
 						for _, old := range prev.Panes {
-							var o struct {
-								BlockID string `json:"block_id"`
-							}
-							if json.Unmarshal(old, &o) == nil && o.BlockID == b.ID {
+							if old.BlockID == b.ID {
 								panes = append(panes, old)
 							}
 						}
 						continue
 					}
-					if p.Foreground == nil || p.Foreground.PID.String() == "" {
+					if p.Foreground == nil || p.Foreground.PID == 0 {
 						continue
 					}
-					apid, name, ok := agentInPane(list, p.Foreground.PID.String())
+					name, args, ok := procs.agentIn(list, p.Foreground.PID)
 					if !ok {
 						continue
 					}
 					var conv *string
-					a, _ := agents.Find(list, name)
-					if c := a.SessionFromArgs(processArgs(apid)); c != "" {
+					ag, _ := agents.Find(list, name)
+					if c := ag.SessionFromArgs(args); c != "" {
 						conv = &c
 					}
 					tab, _, _ := strings.Cut(w.Label, " · ")
 					tab = strings.TrimPrefix(tab, tabMark+" ")
-					panes = append(panes, json.RawMessage(rex.Compact(pane{s.ID, b.ID, s.Label + " / " + tab, p.Cwd(), name, conv})))
+					panes = append(panes, pane{s.ID, b.ID, s.Label + " / " + tab, p.Cwd(), name, conv})
 				}
 			}
 		}
 	}
-	if panes == nil {
-		panes = []json.RawMessage{}
-	}
-	b := records.Indent([]byte(rex.Compact(paneList{inst, epoch.Now(), panes})))
-	if os.WriteFile(snapshotFile+".tmp", b, 0o644) == nil {
-		os.Rename(snapshotFile+".tmp", snapshotFile)
+	if err := writePanes(a.snapshot(), paneList{inst, epoch.Now(), panes}); err != nil {
+		a.logf("can't save the panes: %v", err)
 	}
 }
 
-// Revive resumes the agent in each pane that ran it before the restart. A
-// pane is used only if Rex brought it back in the same folder and it's
-// sitting at a shell, so nothing is typed into a pane that's busy or now
-// holds something else.
-func Revive(args []string) error {
+// reviveAgent is the agent a saved pane ran: Claude Code for lists saved
+// before agents were configurable.
+func reviveAgent(p pane) string {
+	if p.Agent == "" || p.Agent == "claude" {
+		return "Claude Code"
+	}
+	return p.Agent
+}
+
+// reviveDecision says what to type into a saved pane to resume its agent,
+// or why it's skipped. A pane is used only if Rex brought it back in the same
+// folder and it's sitting at a shell, so nothing is typed into a pane that's
+// busy or now holds something else. resumedIn maps each known session
+// (agent and id) already resumed to where.
+func reviveDecision(p pane, proc rex.Process, answered bool, ag agents.Agent, resumedIn map[string]string) (line, skip string) {
+	if p.Conversation != nil {
+		if where := resumedIn[reviveAgent(p)+" "+*p.Conversation]; where != "" {
+			return "", "that session is resumed in " + where + "."
+		}
+	}
+	if !answered {
+		return "", "the pane is gone."
+	}
+	if repos.Resolve(proc.Cwd()) != repos.Resolve(p.Cwd) {
+		return "", "it's in a different folder now."
+	}
+	argv0 := ""
+	if proc.Foreground != nil {
+		argv0 = strings.TrimPrefix(lastPart(proc.Foreground.Argv0), "-")
+	}
+	switch argv0 {
+	case "zsh", "bash", "fish", "sh":
+	default:
+		return "", "something is running there."
+	}
+	conv := ""
+	if p.Conversation != nil {
+		conv = *p.Conversation
+	}
+	if line = ag.ResumeCommand(conv); line == "" {
+		return "", reviveAgent(p) + " has no resume command."
+	}
+	return line, ""
+}
+
+// Revive resumes the agent in each pane that ran it before the restart. The
+// list is removed once every pane has been handled: resumed, or skipped for
+// good. Panes whose resume couldn't be sent stay in it, for another try.
+func (a *App) Revive(args []string) Status {
 	file := ""
 	if len(args) > 0 {
 		file = args[0]
 	}
 	if file == "" {
-		file = declinedFile
-		if exists(reviveFile) {
-			file = reviveFile
+		file = a.declined()
+		if exists(a.revive()) {
+			file = a.revive()
 		}
 	}
-	if !exists(file) {
-		return die("no saved panes to resume")
+	saved, ok, err := readPanes(file)
+	if err != nil {
+		return failure(err)
 	}
-	saved, _ := readPanes(file)
-	list := loadAgents()
+	if !ok {
+		return refuse("no saved panes to resume")
+	}
+	list := a.loadAgents()
 	resumed := 0
-	done := map[string]string{}
-	for _, raw := range saved.Panes {
-		var p map[string]any
-		json.Unmarshal(raw, &p)
-		str := func(k string) string {
-			v := p[k]
-			if v == nil || v == false {
-				return ""
-			}
-			return fmt.Sprint(v)
-		}
-		sid, bid, where, conv, cwd, name := str("session_id"), str("block_id"), str("where"), str("conversation"), str("cwd"), str("agent")
-		if p["where"] == nil {
-			where = "null"
-		}
-		if p["cwd"] == nil {
-			cwd = "null"
-		}
-		if name == "" {
-			name = "Claude Code"
-		}
-		if name == "claude" {
-			name = "Claude Code" // saved before agents were configurable
-		}
-		// A known session is resumed in one pane only. Without an id, each
-		// pane continues its folder's latest session, rather than one pane
-		// going without.
-		key := name + " " + conv
-		if conv != "" && done[key] != "" {
-			infof("Skipped %s: that session is resumed in %s.", where, done[key])
+	var unsent []pane
+	resumedIn := map[string]string{}
+	for _, p := range saved.Panes {
+		name := reviveAgent(p)
+		ag, _ := agents.Find(list, name)
+		proc, answered := a.rex.PaneProcess(p.SessionID, p.BlockID)
+		line, skip := reviveDecision(p, proc, answered, ag, resumedIn)
+		if skip != "" {
+			infof("Skipped %s: %s", p.Where, skip)
 			continue
 		}
-		proc, ok := rex.PaneProcess(sid, bid)
-		if !ok {
-			infof("Skipped %s: the pane is gone.", where)
+		if !a.rex.Send(p.SessionID, p.BlockID, line+"\r") {
+			infof("Couldn't resume %s in %s: Rex didn't take the command.", name, p.Where)
+			unsent = append(unsent, p)
 			continue
 		}
-		if repos.Resolve(proc.Cwd()) != repos.Resolve(cwd) {
-			infof("Skipped %s: it's in a different folder now.", where)
-			continue
-		}
-		argv0 := ""
-		if proc.Foreground != nil {
-			argv0 = strings.TrimPrefix(lastPart(proc.Foreground.Argv0), "-")
-		}
-		switch argv0 {
-		case "zsh", "bash", "fish", "sh":
-		default:
-			infof("Skipped %s: something is running there.", where)
-			continue
-		}
-		a, _ := agents.Find(list, name)
-		line := a.ResumeCommand(conv)
-		if line == "" {
-			infof("Skipped %s: %s has no resume command.", where, name)
-			continue
-		}
-		rex.Quiet("send", "-s", sid, "-b", bid, "--", line+"\r")
-		infof("Resumed %s in %s", name, where)
+		infof("Resumed %s in %s", name, p.Where)
 		resumed++
-		done[key] = where
+		if p.Conversation != nil {
+			resumedIn[name+" "+*p.Conversation] = p.Where
+		}
 	}
 	infof("Resumed %d of %d.", resumed, len(saved.Panes))
-	if file == reviveFile || file == declinedFile {
-		os.Remove(file)
+	if len(unsent) > 0 {
+		saved.Panes = unsent
+		if err := writePanes(file, saved); err != nil {
+			return failure(err)
+		}
+		infof("Run 'tinyarms revive' to try the rest again.")
+		return shown
 	}
-	return nil
+	if file == a.revive() || file == a.declined() {
+		if err := os.Remove(file); err != nil {
+			return failure(err)
+		}
+	}
+	return Status{}
 }
 
 // RevivePrompt waits, after a restart, for the app to show a session, then
 // asks there.
-func RevivePrompt() error {
-	if _, ok := onlyOne("revive-prompt"); !ok {
-		return nil
+func (a *App) RevivePrompt() Status {
+	if _, ok := a.onlyOne("revive-prompt"); !ok {
+		return Status{}
 	}
 	for i := 0; i < 120; i++ {
-		if !exists(reviveFile) {
-			return nil
+		if !exists(a.revive()) {
+			return Status{}
 		}
 		sid := os.Getenv("TINYARMS_PROMPT_SESSION")
 		if sid == "" {
-			if sessions, _ := rex.Sessions(); len(sessions) > 0 {
+			if sessions, _ := a.rex.Sessions(); len(sessions) > 0 {
 				sid = sessions[len(sessions)-1].ID
 			}
 		}
 		if sid != "" {
-			if view, _ := rex.SessionView(sid); view.ActiveWindowID != "" {
+			if view, _ := a.rex.SessionView(sid); view.ActiveWindowID != "" {
 				// Popups start with Rex's environment; carry tinyarms's own settings over.
 				cmd := []string{"env"}
 				for _, e := range os.Environ() {
@@ -306,34 +372,29 @@ func RevivePrompt() error {
 						cmd = append(cmd, e)
 					}
 				}
-				cmd = append(cmd, "TINYARMS_HOME="+wsHome, self, "ui", "revive")
-				var b layerBlock
-				b.Block.Flavor = "com.superlogical.terminal.shell"
-				b.Block.Label = "tinyarms revive"
-				b.Block.Options.Cwd = home
-				b.Block.Options.Command = cmd
-				if rex.QuietOut("api", "call", "-s", sid, "session.new_layer", rex.Compact(struct {
-					WindowID string     `json:"window_id"`
-					Bounds   []float64  `json:"bounds"`
-					Focus    bool       `json:"focus"`
-					Layout   layerBlock `json:"layout"`
-				}{view.ActiveWindowID, []float64{0.15, 0.15, 0.7, 0.6}, true, b})) {
-					return nil
+				cmd = append(cmd, "TINYARMS_HOME="+a.ws, a.self, "ui", "revive")
+				l := rex.Shell(view.ActiveWindowID, []float64{0.15, 0.15, 0.7, 0.6}, "tinyarms revive", a.home, cmd)
+				l.Focus = true // you were asked to answer
+				if _, ok := a.rex.OpenLayer(sid, l); ok {
+					return Status{}
 				}
 			}
 		}
 		time.Sleep(2 * time.Second)
 	}
-	return nil
+	return Status{}
 }
 
 // ReviveUI asks whether to resume the agents that ran before the restart.
-func ReviveUI() error {
-	if !exists(reviveFile) {
-		info("Nothing to resume.")
-		return nil
+func (a *App) ReviveUI() Status {
+	saved, ok, err := readPanes(a.revive())
+	if err != nil {
+		return failure(err)
 	}
-	saved, _ := readPanes(reviveFile)
+	if !ok {
+		info("Nothing to resume.")
+		return Status{}
+	}
 	n := len(saved.Panes)
 	// Flag this pane as waiting on you (Rex's program status), so the
 	// question shows in the Activity sidebar and as a notification, wherever
@@ -342,27 +403,20 @@ func ReviveUI() error {
 	fmt.Printf("\x1b]7501;state=blocked:kind=question:app=tinyarms:msg=%s\x1b\\", msg)
 	at := strings.Replace(strings.Replace(saved.SavedAt, "T", " ", 1), "Z", " UTC", 1)
 	fmt.Printf("Rex restarted. Coding agents were running in these panes (saved %s):\n\n", at)
-	for _, raw := range saved.Panes {
-		var p struct {
-			Where any `json:"where"`
-			Agent any `json:"agent"`
-		}
-		json.Unmarshal(raw, &p)
-		name := p.Agent
-		if name == nil || name == false {
-			name = "Claude Code"
-		}
-		fmt.Printf("  %s  (%s)\n", view.Text(p.Where), view.Text(name))
+	for _, p := range saved.Panes {
+		fmt.Printf("  %s  (%s)\n", p.Where, reviveAgent(p))
 	}
 	fmt.Printf("\nResume them in all %d? [Y/n] ", n)
-	reply, ok := readLine()
+	reply, ok := a.readLine()
 	if !ok {
-		return failed
+		return shown
 	}
 	if strings.HasPrefix(reply, "n") || strings.HasPrefix(reply, "N") {
-		os.Rename(reviveFile, declinedFile)
+		if err := os.Rename(a.revive(), a.declined()); err != nil {
+			return failure(err)
+		}
 		info("Not resumed. Run 'tinyarms revive' to resume them later.")
-		return nil
+		return Status{}
 	}
-	return Revive([]string{reviveFile})
+	return a.Revive([]string{a.revive()})
 }

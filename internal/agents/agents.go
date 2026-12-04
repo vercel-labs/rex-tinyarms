@@ -179,8 +179,10 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// Words splits a command line into words the way zsh's (z) flag does:
-// on blanks outside quotes, keeping the quote characters in the words.
+// Words splits a command line from agents.conf into words: on blanks
+// outside quotes, keeping quotes and backslashes in the words. Unlike a
+// shell (or zsh's (z) flag), it doesn't make separate words of ; & or
+// redirections: agents.conf holds single commands.
 func Words(s string) []string {
 	var words []string
 	var cur strings.Builder
@@ -222,13 +224,17 @@ func Words(s string) []string {
 	return words
 }
 
-// Quote quotes a word for a shell the way zsh's (q) flag does: a backslash
-// before each special character, and $'\n' for a newline.
+// Quote quotes a word for the shell it's typed into: a backslash before
+// each special character (and a leading ~ or =, which zsh expands), and
+// $'\n' for a newline.
 func Quote(s string) string {
 	if s == "" {
 		return "''"
 	}
 	var b strings.Builder
+	if s[0] == '~' || s[0] == '=' {
+		b.WriteByte('\\')
+	}
 	for _, c := range s {
 		switch {
 		case c == '\n':

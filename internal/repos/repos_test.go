@@ -15,12 +15,13 @@ func TestKey(t *testing.T) {
 }
 
 func TestSlugify(t *testing.T) {
-	// Runs of dashes are kept as they are, as tinyarms always has.
 	for in, want := range map[string]string{
 		"First One":    "first-one",
-		"First  One!":  "first--one-",
+		"First  One!":  "first-one",
+		"--a--b--":     "a-b",
+		"!!!":          "",
 		"my/new-thing": "my/new-thing",
-		"Café":         "caf-",
+		"Café":         "caf",
 		"bad..name":    "bad..name",
 	} {
 		if got := Slugify(in); got != want {

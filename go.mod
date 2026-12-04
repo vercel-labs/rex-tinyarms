@@ -1,6 +1,6 @@
 module github.com/vercel-labs/rex-tinyarms
 
-go 1.27
+go 1.25
 
 require github.com/rogpeppe/go-internal v1.16.0
 

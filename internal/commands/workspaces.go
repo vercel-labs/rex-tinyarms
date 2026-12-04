@@ -1,0 +1,115 @@
+package commands
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/vercel-labs/rex-tinyarms/internal/records"
+)
+
+// Each workspace has a record: $TINYARMS_HOME/.tinyarms/<repo key>--<name>.json.
+
+func (a *App) stateFile(repo, name string) string {
+	return a.state + "/" + a.repoKey(repo) + "--" + name + ".json"
+}
+
+// workspaces reads every record that can be read, by file name. A broken
+// record is left out: nothing can act on a workspace it can't read.
+func (a *App) workspaces() []*records.Record {
+	var list []*records.Record
+	for _, f := range records.All(a.state) {
+		if r, ok := records.Read(f); ok {
+			list = append(list, r)
+		}
+	}
+	return list
+}
+
+// active lists the workspaces open in a tab.
+func (a *App) active() []*records.Record {
+	var list []*records.Record
+	for _, r := range a.workspaces() {
+		if r.Str("status") == "active" && r.Str("window_id") != "" {
+			list = append(list, r)
+		}
+	}
+	return list
+}
+
+// id is a record's REPO-KEY/NAME, from its file name.
+func id(r *records.Record) string {
+	return strings.Replace(strings.TrimSuffix(filepath.Base(r.File), ".json"), "--", "/", 1)
+}
+
+// findWS finds a workspace's record by name (or REPO-KEY/NAME), else the
+// active one in the tab WS_WINDOW, else the one whose folder holds WS_CWD
+// (or the current folder).
+func (a *App) findWS(want string) (*records.Record, Status) {
+	if want != "" {
+		if k, n, ok := strings.Cut(want, "/"); ok && k != "" && n != "" {
+			if r, ok := records.Read(a.state + "/" + k + "--" + n + ".json"); ok {
+				return r, Status{}
+			}
+		}
+		var hits []*records.Record
+		var ids []string
+		for _, r := range a.workspaces() {
+			if r.Str("name") == want {
+				hits = append(hits, r)
+				ids = append(ids, id(r))
+			}
+		}
+		switch {
+		case len(hits) == 1:
+			return hits[0], Status{}
+		case len(hits) > 1:
+			return nil, refuse("more than one workspace is named '%s'; use one of: %s", want, strings.Join(ids, ", "))
+		}
+		return nil, refuse("no workspace named '%s'", want)
+	}
+	if w := os.Getenv("WS_WINDOW"); w != "" {
+		for _, r := range a.active() {
+			if r.Str("window_id") == w {
+				return r, Status{}
+			}
+		}
+	}
+	dir := env("WS_CWD", "")
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
+	for _, r := range a.workspaces() {
+		if p := r.Str("path"); p != "" && (dir == p || strings.HasPrefix(dir, p+"/")) {
+			return r, Status{}
+		}
+	}
+	return nil, refuse("not inside a workspace; pass its name (see 'tinyarms list')")
+}
+
+// fzfPick shows a list with fzf: arrow keys, click to select, double-click
+// to pick, type to filter. Input is "label<TAB>value" lines. It returns what
+// was typed and the chosen value (empty if nothing matched). ok is false if
+// it was cancelled.
+func fzfPick(header, input string) (query, chosen string, ok bool) {
+	cmd := exec.Command("fzf", "--layout=reverse", "--height=~90%", "--info=inline-right",
+		"--header="+header, "--header-first", "--prompt=filter> ", "--pointer=▶",
+		"--delimiter=\t", "--with-nth=1", "--no-sort", "--cycle",
+		"--print-query", "--bind", "enter:accept-or-print-query")
+	cmd.Stdin = strings.NewReader(input)
+	cmd.Stderr = os.Stderr
+	out, _ := cmd.Output() // fzf exits non-zero for "no match"; the output says what happened
+	text := strings.TrimRight(string(out), "\n")
+	if text == "" {
+		return "", "", false
+	}
+	query, rest, has := strings.Cut(text, "\n")
+	if has {
+		chosen = rest
+		if _, v, tab := strings.Cut(rest, "\t"); tab {
+			chosen = v
+		}
+	}
+	return query, chosen, true
+}

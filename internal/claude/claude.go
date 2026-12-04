@@ -31,12 +31,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/vercel-labs/rex-tinyarms/internal/epoch"
 	"github.com/vercel-labs/rex-tinyarms/internal/lines"
-	"github.com/vercel-labs/rex-tinyarms/internal/view"
 )
 
 // Grace is how many seconds a transcript may be written after its finished
@@ -66,33 +66,31 @@ func NewestTranscript(claudeDir, dir string) (string, bool) {
 	return best, best != ""
 }
 
-// LastMessage is when the last message among these transcript lines was
+// LastMessage is when the last message in a session transcript was
 // written: not the file's time, since Claude appends bookkeeping records
-// just by opening, resuming or quitting. ok is false if there is none, or a
-// message's time can't be read.
-func LastMessage(lines []string) (int64, bool) {
-	var last int64
-	found := false
-	for _, l := range lines {
+// just by opening, resuming or quitting. It reads from the end, at most
+// MessageLines lines. ok is false if there's no message there, or the last
+// one's time can't be read.
+func LastMessage(transcript string) (int64, bool) {
+	n := 0
+	for l := range lines.Backward(transcript) {
+		if n++; n > MessageLines {
+			break
+		}
 		var r struct {
 			Type      string `json:"type"`
-			Timestamp any    `json:"timestamp"`
+			Timestamp string `json:"timestamp"`
 		}
-		if json.Unmarshal([]byte(l), &r) != nil || r.Type != "user" && r.Type != "assistant" {
+		if json.Unmarshal(l, &r) != nil || r.Type != "user" && r.Type != "assistant" || r.Timestamp == "" {
 			continue
 		}
-		ts, isString := r.Timestamp.(string)
-		if r.Timestamp == nil || r.Timestamp == false {
-			continue
-		}
-		t, ok := epoch.Parse(ts)
-		if !isString || !ok {
-			return 0, false
-		}
-		last, found = t, true
+		return epoch.Parse(r.Timestamp)
 	}
-	return last, found
+	return 0, false
 }
+
+// MessageLines is how far from a transcript's end LastMessage looks.
+const MessageLines = 200
 
 // A Note is the latest news about a background subagent: "finished" or
 // "waiting", and when it was written.
@@ -108,50 +106,36 @@ var (
 	waitText = "waiting on its own background work"
 )
 
-// News reads the notifications in a session transcript line. ok is false if
-// the line's time can't be read, which ends the reading of its batch.
-func News(line string) (notes []Note, ok bool) {
+// News reads the notifications in a session transcript line. A line that
+// doesn't parse, or whose time can't be read, has none.
+func News(line string) []Note {
 	var r struct {
-		Timestamp  any             `json:"timestamp"`
-		Attachment json.RawMessage `json:"attachment"`
-		Content    any             `json:"content"`
-		Message    json.RawMessage `json:"message"`
+		Timestamp  string `json:"timestamp"`
+		Attachment struct {
+			Prompt json.RawMessage `json:"prompt"`
+		} `json:"attachment"`
+		Content json.RawMessage `json:"content"`
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
 	}
 	if json.Unmarshal([]byte(line), &r) != nil {
-		return nil, true
+		return nil
 	}
 	var at int64
-	switch ts := r.Timestamp.(type) {
-	case nil, bool:
-		if ts == true {
-			return nil, false
+	if r.Timestamp != "" {
+		t, ok := epoch.Parse(r.Timestamp)
+		if !ok {
+			return nil
 		}
-	case string:
-		if ts != "" {
-			t, ok := epoch.Parse(ts)
-			if !ok {
-				return nil, false
-			}
-			at = t
+		at = t
+	}
+	var notes []Note
+	for _, raw := range []json.RawMessage{r.Attachment.Prompt, r.Content, r.Message.Content} {
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			continue // missing, or not text (a message's list of parts)
 		}
-	default:
-		return nil, false
-	}
-	var texts []string
-	var att struct {
-		Prompt any `json:"prompt"`
-	}
-	var msg struct {
-		Content any `json:"content"`
-	}
-	_ = json.Unmarshal(r.Attachment, &att)
-	_ = json.Unmarshal(r.Message, &msg)
-	for _, v := range []any{att.Prompt, r.Content, msg.Content} {
-		if s, ok := v.(string); ok {
-			texts = append(texts, s)
-		}
-	}
-	for _, s := range texts {
 		for _, m := range newsRe.FindAllStringSubmatch(s, -1) {
 			state := "waiting"
 			if doneRe.MatchString(m[2]) && !strings.Contains(m[3], waitText) {
@@ -160,7 +144,7 @@ func News(line string) (notes []Note, ok bool) {
 			notes = append(notes, Note{m[1], state, at})
 		}
 	}
-	return notes, true
+	return notes
 }
 
 // A Tracker follows running sessions and their subagents, reading each
@@ -186,35 +170,25 @@ func (t *Tracker) RefreshLive() {
 	t.live = map[string]bool{}
 	files, _ := filepath.Glob(filepath.Join(t.Dir, "sessions", "*.json"))
 	for _, f := range files {
-		pid, ok := atoi(strings.TrimSuffix(filepath.Base(f), ".json"))
-		if !ok || syscall.Kill(pid, 0) != nil {
+		pid, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(f), ".json"))
+		if err != nil || syscall.Kill(pid, 0) != nil {
 			continue
 		}
-		b, _ := os.ReadFile(f)
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue // it ended just now
+		}
 		if m := sessionIDRe.FindSubmatch(b); m != nil {
 			t.live[string(m[1])] = true
 		}
 	}
 }
 
-// Live lists the running sessions' ids.
-func (t *Tracker) Live() []string {
-	var ids []string
-	for id := range t.live {
-		ids = append(ids, id)
-	}
-	return ids
-}
-
 // ReadNews notes the latest notification about each subagent in a session
 // transcript. These files grow large, so only what's new is read.
 func (t *Tracker) ReadNews(transcript string) {
 	for _, l := range t.Lines.New(transcript, taskID) {
-		notes, ok := News(l)
-		if !ok {
-			return
-		}
-		for _, n := range notes {
+		for _, n := range News(l) {
 			t.news[n.ID] = n
 		}
 	}
@@ -273,32 +247,21 @@ func (t *Tracker) Subagents(dir string) []string {
 	return logs
 }
 
-// Title is a subagent's task, from meta.json, or "subagent".
+// Title is a subagent's task, from meta.json, or "subagent". "" if
+// meta.json can't be read.
 func Title(log string) string {
 	b, err := os.ReadFile(strings.TrimSuffix(log, ".jsonl") + ".meta.json")
 	if err != nil {
 		return ""
 	}
-	var m map[string]any
+	var m struct {
+		Description string `json:"description"`
+	}
 	if json.Unmarshal(b, &m) != nil {
 		return ""
 	}
-	if d := m["description"]; d != nil && d != false {
-		return view.Text(d)
+	if m.Description != "" {
+		return m.Description
 	}
 	return "subagent"
-}
-
-func atoi(s string) (int, bool) {
-	n := 0
-	if s == "" {
-		return 0, false
-	}
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-		n = n*10 + int(c-'0')
-	}
-	return n, true
 }

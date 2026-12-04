@@ -1,14 +1,14 @@
 // Package lines reads files that agents append to: incrementally, keeping
-// how far each file has been read in memory, and from the end.
+// how far each file has been read in memory, or backward from the end.
 package lines
 
 import (
 	"bufio"
 	"bytes"
 	"io"
+	"iter"
 	"os"
 	"regexp"
-	"strings"
 )
 
 // A Reader remembers how far into each file it has read (whole lines only).
@@ -57,47 +57,61 @@ func (r *Reader) New(file string, pattern *regexp.Regexp) []string {
 	return out
 }
 
-// Tail returns up to the last n lines of a file, read from its end.
-func Tail(file string, n int) []string {
-	f, err := os.Open(file)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil
-	}
-	size := st.Size()
-	const chunk = 64 * 1024
-	var buf []byte
-	pos := size
-	for pos > 0 && bytes.Count(buf, []byte("\n")) <= n {
-		step := int64(chunk)
-		if pos < step {
-			step = pos
+// Backward yields a file's lines from its last to its first, without their
+// newlines. A last line still being written comes first. Only as much of
+// the file as the caller reads is read. A yielded line is valid until the
+// next one.
+func Backward(file string) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		f, err := os.Open(file)
+		if err != nil {
+			return
 		}
-		pos -= step
-		b := make([]byte, step)
-		if _, err := f.ReadAt(b, pos); err != nil && err != io.EOF {
-			return nil
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return
 		}
-		buf = append(b, buf...)
+		const chunk = 64 * 1024
+		pos := st.Size()
+		var pieces [][]byte // the line being read, last piece first
+		end := true         // nothing found yet but what follows the final newline
+		for pos > 0 {
+			n := min(int64(chunk), pos)
+			pos -= n
+			b := make([]byte, n)
+			if _, err := f.ReadAt(b, pos); err != nil {
+				return
+			}
+			for {
+				i := bytes.LastIndexByte(b, '\n')
+				if i < 0 {
+					pieces = append(pieces, b)
+					break
+				}
+				line := join(b[i+1:], pieces)
+				pieces = pieces[:0]
+				if !(end && len(line) == 0) && !yield(line) {
+					return
+				}
+				end = false
+				b = b[:i]
+			}
+		}
+		if line := join(nil, pieces); len(line) > 0 || !end {
+			yield(line) // the first line
+		}
 	}
-	text := string(bytes.TrimSuffix(buf, []byte("\n")))
-	all := splitLines(text)
-	if pos > 0 && len(all) > 0 {
-		all = all[1:] // the first may be part of a longer line
-	}
-	if len(all) > n {
-		all = all[len(all)-n:]
-	}
-	return all
 }
 
-func splitLines(s string) []string {
-	if s == "" {
-		return nil
+// join is first followed by pieces, which are in reverse order.
+func join(first []byte, pieces [][]byte) []byte {
+	if len(pieces) == 0 {
+		return first
 	}
-	return strings.Split(s, "\n")
+	line := append([]byte{}, first...)
+	for i := len(pieces) - 1; i >= 0; i-- {
+		line = append(line, pieces[i]...)
+	}
+	return line
 }

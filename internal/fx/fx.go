@@ -20,6 +20,7 @@ package fx
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -73,12 +74,12 @@ func childWorkspace(first string) string {
 	var r struct {
 		Kind      string `json:"kind"`
 		Role      string `json:"role"`
-		Workspace any    `json:"workspace"`
+		Workspace string `json:"workspace"`
 	}
-	if json.Unmarshal([]byte(first), &r) != nil || r.Kind != "session_created" || r.Role != "child" {
+	if json.Unmarshal([]byte(first), &r) != nil || r.Kind != "session_created" || r.Role != "child" || r.Workspace == "" {
 		return "-"
 	}
-	return view.Text(r.Workspace)
+	return r.Workspace
 }
 
 // NoteTurns notes a log's last turn record from lines just read from it.
@@ -123,6 +124,28 @@ func Recent(fxHome string) []string {
 	return logs
 }
 
+// A record is one line of a log, as far as tinyarms reads it.
+type record struct {
+	Kind  string          `json:"kind"`
+	Key   string          `json:"key"`
+	Value json.RawMessage `json:"value"`
+	Type  string          `json:"type"`
+	Data  json.RawMessage `json:"data"`
+}
+
+// data is an item's data, as far as tinyarms reads it. Missing fields are "".
+type data struct {
+	Text          string `json:"text"`
+	ToolName      string `json:"tool_name"`
+	ArgumentsJSON string `json:"arguments_json"`
+	Status        string `json:"status"`
+}
+
+func (r record) data() (data, bool) {
+	var d data
+	return d, json.Unmarshal(r.Data, &d) == nil
+}
+
 // Title is the title fx gives a session, else the first line of its task
 // (60 characters at most), else "subagent". "" if the log doesn't parse.
 func Title(log string) string {
@@ -130,36 +153,32 @@ func Title(log string) string {
 	if err != nil {
 		return ""
 	}
-	var title, task any
-	hasTitle, hasTask := false, false
-	dec := json.NewDecoder(strings.NewReader(string(b)))
+	title, task := "", ""
+	dec := json.NewDecoder(bytes.NewReader(b))
 	for dec.More() {
-		var r struct {
-			Kind  string `json:"kind"`
-			Key   string `json:"key"`
-			Value any    `json:"value"`
-			Type  string `json:"type"`
-			Data  struct {
-				Text any `json:"text"`
-			} `json:"data"`
-		}
+		var r record
 		if err := dec.Decode(&r); err != nil {
 			return ""
 		}
 		if r.Kind == "set" && r.Key == "title" {
-			title, hasTitle = r.Value, true
+			var t string
+			if json.Unmarshal(r.Value, &t) == nil {
+				title = t
+			}
 		}
-		if r.Type == "user" && !hasTask {
-			task, hasTask = r.Data.Text, true
+		if r.Type == "user" && task == "" {
+			if d, ok := r.data(); ok {
+				task = d.Text
+			}
 		}
 	}
-	if hasTitle && title != nil && title != false {
-		return view.Text(title)
+	if title != "" {
+		return title
 	}
-	if task == nil || task == false {
-		task = "subagent"
+	if task == "" {
+		return "subagent"
 	}
-	s, _, _ := strings.Cut(view.Text(task), "\n")
+	s, _, _ := strings.Cut(task, "\n")
 	if r := []rune(s); len(r) > 60 {
 		s = string(r[:60])
 	}
@@ -170,46 +189,29 @@ func Title(log string) string {
 // it starts (tool_running) and again when it's done (tool_call); this shows
 // the first. Text shows once it's final (assistant).
 func Render(line string) []string {
-	var r struct {
-		Kind string         `json:"kind"`
-		Type string         `json:"type"`
-		Data map[string]any `json:"data"`
-	}
+	var r record
 	if json.Unmarshal([]byte(line), &r) != nil || r.Kind != "item" {
 		return nil
 	}
-	d := r.Data
+	d, ok := r.data()
+	if !ok {
+		return nil
+	}
 	switch r.Type {
 	case "user":
-		return []string{view.Task(view.Text(d["text"]))}
+		return []string{view.Task(d.Text)}
 	case "assistant":
-		s := ""
-		if t := d["text"]; t != nil && t != false {
-			s = view.TrimEnd(view.Text(t))
-		}
-		if s != "" {
+		if s := view.TrimEnd(d.Text); s != "" {
 			return []string{s}
 		}
 	case "tool_running":
-		var in any = map[string]any{}
-		if s, ok := d["arguments_json"].(string); ok {
-			var v any
-			if json.Unmarshal([]byte(s), &v) == nil && v != nil && v != false {
-				in = v
-			}
-		}
-		return []string{view.Tool(d["tool_name"], in)}
+		var in map[string]any
+		_ = json.Unmarshal([]byte(d.ArgumentsJSON), &in) // arguments that don't parse show none
+		return []string{view.Tool(d.ToolName, in)}
 	case "tool_result":
-		if d["status"] == "failure" {
-			return []string{view.Failed(view.Text(orNull(d["tool_name"])) + " failed")}
+		if d.Status == "failure" && d.ToolName != "" {
+			return []string{view.Failed(d.ToolName + " failed")}
 		}
 	}
 	return nil
-}
-
-func orNull(v any) any {
-	if v == nil {
-		return "null"
-	}
-	return v
 }

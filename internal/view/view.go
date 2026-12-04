@@ -2,44 +2,31 @@
 // line per entry worth showing, the same way for every agent.
 package view
 
-import (
-	"encoding/json"
-	"strings"
-)
-
-// Text is a JSON value as text: a string as it is, anything else as JSON.
-func Text(v any) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	b, _ := json.Marshal(v)
-	return string(b)
-}
+import "strings"
 
 // Short is the first line of a value, cut to 110 characters.
-func Short(v any) string {
-	s, _, _ := strings.Cut(Text(v), "\n")
+func Short(v string) string {
+	s, _, _ := strings.Cut(v, "\n")
 	if r := []rune(s); len(r) > 110 {
 		return string(r[:109]) + "…"
 	}
 	return s
 }
 
-// First is the first of these fields that is set (not null or false), or "".
-func First(m map[string]any, keys ...string) any {
+// First is the first of these fields that is text, or "".
+func First(m map[string]any, keys ...string) string {
 	for _, k := range keys {
-		if v := m[k]; v != nil && v != false {
-			return v
+		if s, ok := m[k].(string); ok && s != "" {
+			return s
 		}
 	}
 	return ""
 }
 
-// Tool is a tool call: its name and what it works on.
-func Tool(name any, in any) string {
-	m, _ := in.(map[string]any)
-	what := First(m, "description", "command", "file_path", "path", "pattern", "url", "query", "prompt", "task", "agent")
-	return "\x1b[36m▸ " + Text(name) + "\x1b[0m " + Short(what)
+// Tool is a tool call: its name and what it works on, from its input.
+func Tool(name string, in map[string]any) string {
+	what := First(in, "description", "command", "file_path", "path", "pattern", "url", "query", "prompt", "task", "agent")
+	return "\x1b[36m▸ " + name + "\x1b[0m " + Short(what)
 }
 
 // Task is the subagent's task: its first six lines, dimmed, then a blank line.
@@ -52,7 +39,7 @@ func Task(s string) string {
 }
 
 // Failed is a failed tool call.
-func Failed(what any) string { return "\x1b[31m  ✗ " + Short(what) + "\x1b[0m" }
+func Failed(what string) string { return "\x1b[31m  ✗ " + Short(what) + "\x1b[0m" }
 
 // TrimEnd drops trailing white space.
 func TrimEnd(s string) string { return strings.TrimRight(s, " \t\n\f\r\v") }

@@ -7,27 +7,28 @@ import (
 	"strings"
 
 	"github.com/vercel-labs/rex-tinyarms/internal/git"
+	"github.com/vercel-labs/rex-tinyarms/internal/records"
 	"github.com/vercel-labs/rex-tinyarms/internal/repos"
 )
 
-func listRepos() []string { return repos.List(reposFile) }
+func (a *App) listRepos() []string { return repos.List(a.repos) }
 
 // repoLabel is what a repo is called in Rex and the picker: its folder
 // name, or its key when another repo in the picker has the same folder name.
-func repoLabel(repo string) string {
+func (a *App) repoLabel(repo string) string {
 	n := 0
-	for _, r := range listRepos() {
+	for _, r := range a.listRepos() {
 		if filepath.Base(r) == filepath.Base(repo) {
 			n++
 		}
 	}
 	if n > 1 {
-		return repoKey(repo)
+		return a.repoKey(repo)
 	}
 	return filepath.Base(repo)
 }
 
-func expandPath(p string) string { return repos.Expand(home, p) }
+func (a *App) expandPath(p string) string { return repos.Expand(a.home, p) }
 
 // isPath is true for what the user typed as a folder rather than a name.
 func isPath(s string) bool {
@@ -36,15 +37,15 @@ func isPath(s string) bool {
 
 // findRepo is the picker's repo with this path, key, or folder name (if
 // only one has it).
-func findRepo(want string) (string, error) {
+func (a *App) findRepo(want string) (string, Status) {
 	orig := want
 	if strings.Contains(want, "/") || strings.HasPrefix(want, "~") {
-		want = expandPath(want)
+		want = a.expandPath(want)
 	}
 	var named []string
-	for _, r := range listRepos() {
-		if r == want || repoKey(r) == want {
-			return r, nil
+	for _, r := range a.listRepos() {
+		if r == want || a.repoKey(r) == want {
+			return r, Status{}
 		}
 		if filepath.Base(r) == want {
 			named = append(named, r)
@@ -52,47 +53,49 @@ func findRepo(want string) (string, error) {
 	}
 	switch {
 	case len(named) == 1:
-		return named[0], nil
+		return named[0], Status{}
 	case len(named) > 1:
 		var keys []string
 		for _, r := range named {
-			keys = append(keys, repoKey(r))
+			keys = append(keys, a.repoKey(r))
 		}
-		return "", die("more than one repo is named '%s'; use its key: %s", orig, strings.Join(keys, ", "))
+		return "", refuse("more than one repo is named '%s'; use its key: %s", orig, strings.Join(keys, ", "))
 	}
-	return "", die("no repo '%s' in the picker (see 'tinyarms repo ls'); add it with: tinyarms repo add PATH", orig)
+	return "", refuse("no repo '%s' in the picker (see 'tinyarms repo ls'); add it with: tinyarms repo add PATH", orig)
 }
 
 // addRepo adds a folder's repo to the picker and returns the repo's main
 // checkout.
-func addRepo(folder string) (string, error) {
-	dir := expandPath(folder)
+func (a *App) addRepo(folder string) (string, Status) {
+	dir := a.expandPath(folder)
 	if !isDir(dir) {
-		return "", die("%s isn't a folder", folder)
+		return "", refuse("%s isn't a folder", folder)
 	}
 	repo, ok := git.RepoOf(dir)
 	if !ok {
-		return "", die("%s isn't inside a git repo", folder)
+		return "", refuse("%s isn't inside a git repo", folder)
 	}
-	if !git.Quiet(repo, "remote", "get-url", "origin") {
+	if !git.HasOrigin(repo) {
 		warnf("tinyarms: warning: %s has no 'origin' remote, so New Workspace can't fetch it", filepath.Base(repo))
 	}
 	known := false
-	for _, r := range listRepos() {
+	for _, r := range a.listRepos() {
 		if r == repo {
 			known = true
 		}
 	}
 	if !known {
-		appendLine(reposFile, repo)
-		warnf("Added %s to the picker.", tilde(repo))
-		startSpare(repo)
+		if err := appendLine(a.repos, repo); err != nil {
+			return "", failure(err)
+		}
+		warnf("Added %s to the picker.", a.tilde(repo))
+		a.startSpare(repo)
 	}
-	return repo, nil
+	return repo, Status{}
 }
 
 // Repo is `tinyarms repo add|rm|ls`.
-func Repo(args []string) error {
+func (a *App) Repo(args []string) Status {
 	sub := "ls"
 	if len(args) > 0 {
 		sub, args = args[0], args[1:]
@@ -100,24 +103,26 @@ func Repo(args []string) error {
 	switch sub {
 	case "add":
 		if len(args) == 0 {
-			return die("usage: tinyarms repo add PATH...")
+			return refuse("usage: tinyarms repo add PATH...")
 		}
 		for _, p := range args {
-			if _, err := addRepo(p); err != nil {
-				return err
+			if _, st := a.addRepo(p); st.Failed() {
+				return st
 			}
 		}
 	case "rm", "remove":
 		if len(args) != 1 {
-			return die("usage: tinyarms repo rm KEY|NAME|PATH")
+			return refuse("usage: tinyarms repo rm KEY|NAME|PATH")
 		}
-		target, err := findRepo(args[0])
-		if err != nil {
-			return err
+		target, st := a.findRepo(args[0])
+		if st.Failed() {
+			return st
 		}
-		removeSpare(target)
+		if st := a.removeSpare(target); st.Failed() {
+			return st
+		}
 		var keep strings.Builder
-		for _, r := range listRepos() {
+		for _, r := range a.listRepos() {
 			if r != target {
 				keep.WriteString(r + "\n")
 			}
@@ -125,28 +130,24 @@ func Repo(args []string) error {
 		if keep.Len() == 0 {
 			keep.WriteString("\n")
 		}
-		tmp := fmt.Sprintf("%s.tmp.%d", reposFile, os.Getpid())
-		if err := os.WriteFile(tmp, []byte(keep.String()), 0o644); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, reposFile); err != nil {
-			return err
+		if err := records.WriteFile(a.repos, []byte(keep.String())); err != nil {
+			return failure(err)
 		}
 		infof("Removed %s from the picker.", args[0])
 	case "ls", "list":
-		for _, r := range listRepos() {
-			fmt.Printf("%-32s %s\n", repoKey(r), tilde(r))
+		for _, r := range a.listRepos() {
+			fmt.Printf("%-32s %s\n", a.repoKey(r), a.tilde(r))
 		}
 	default:
-		return die("unknown repo command '%s' (add, rm, ls)", sub)
+		return refuse("unknown repo command '%s' (add, rm, ls)", sub)
 	}
-	return nil
+	return Status{}
 }
 
 // pickRepo asks for a repo: from the picker, or a folder typed or pasted
 // into it. A pasted PR URL comes back as "pr:URL".
-func pickRepo() (string, error) {
-	list := listRepos()
+func (a *App) pickRepo() (string, Status) {
+	list := a.listRepos()
 	cwd := env("WS_CWD", "")
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -162,20 +163,20 @@ func pickRepo() (string, error) {
 	if len(list) == 0 {
 		warnf("No repos in the picker yet.")
 		fmt.Fprint(os.Stderr, "Folder path of a repo to add: ")
-		choice, ok := readLine()
+		choice, ok := a.readLine()
 		if !ok {
-			return "", failed
+			return "", shown
 		}
 		if choice == "" {
-			return "", die("no repo chosen")
+			return "", refuse("no repo chosen")
 		}
-		return addRepo(choice)
+		return a.addRepo(choice)
 	}
 	msg := ""
 	for {
 		var in strings.Builder
 		for _, r := range list {
-			fmt.Fprintf(&in, "%-24s %s\t%s\n", repoLabel(r), tilde(r), r)
+			fmt.Fprintf(&in, "%-24s %s\t%s\n", a.repoLabel(r), a.tilde(r), r)
 		}
 		header := "New workspace: pick a repo, type a folder to add one, or paste a PR URL"
 		if msg != "" {
@@ -183,56 +184,56 @@ func pickRepo() (string, error) {
 		}
 		query, chosen, ok := fzfPick(header, in.String())
 		if !ok {
-			return "", die("cancelled")
+			return "", refuse("cancelled")
 		}
 		// A pasted PR URL means "workspace from this PR"; New takes it from here.
 		if repos.IsPRURL(query) {
-			return "pr:" + query, nil
+			return "pr:" + query, Status{}
 		}
 		// A typed path always means "add this", even if it fuzzy-matches a repo.
 		if isPath(query) {
-			return addRepo(query)
+			return a.addRepo(query)
 		}
 		if chosen != "" {
-			return chosen, nil
+			return chosen, Status{}
 		}
 		msg = fmt.Sprintf("Nothing matches '%s'.", query)
 	}
 }
 
 // AddRepoUI asks for a folder to add, defaulting to the focused pane's repo.
-func AddRepoUI() error {
+func (a *App) AddRepoUI() Status {
 	cwd := env("WS_CWD", "")
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
 	here, _ := git.RepoOf(cwd)
 	if here != "" {
-		fmt.Printf("Folder path of a repo to add (Enter = %s): ", tilde(here))
+		fmt.Printf("Folder path of a repo to add (Enter = %s): ", a.tilde(here))
 	} else {
 		fmt.Print("Folder path of a repo to add: ")
 	}
-	choice, ok := readLine()
+	choice, ok := a.readLine()
 	if !ok {
-		return failed
+		return shown
 	}
 	if choice == "" {
 		choice = here
 	}
 	if choice == "" {
-		return die("no folder given")
+		return refuse("no folder given")
 	}
-	if _, err := addRepo(choice); err != nil {
-		return err
+	if _, st := a.addRepo(choice); st.Failed() {
+		return st
 	}
 	fmt.Println("\nRepos in the picker:")
-	return Repo([]string{"ls"})
+	return a.Repo([]string{"ls"})
 }
 
 // repoForGitHub is the picker's repo whose origin is github.com/<owner>/<repo>.
-func repoForGitHub(owner, name string) (string, bool) {
-	for _, r := range listRepos() {
-		url, ok := git.Output(r, "config", "--get", "remote.origin.url") // as configured, before url rewrites
+func (a *App) repoForGitHub(owner, name string) (string, bool) {
+	for _, r := range a.listRepos() {
+		url, ok := git.OriginURL(r)
 		if ok && repos.IsGitHubOrigin(url, owner, name) {
 			return r, true
 		}

@@ -58,29 +58,78 @@ func TestRenderSkipsInjectedMessages(t *testing.T) {
 
 func TestLastMessage(t *testing.T) {
 	// Bookkeeping records don't count; the assistant message does.
-	got, ok := LastMessage(fixture(t, "session.jsonl"))
+	got, ok := LastMessage("testdata/session.jsonl")
 	if !ok || got != 1796318363 {
 		t.Errorf("LastMessage = %d, %v", got, ok)
 	}
-	if _, ok := LastMessage([]string{`{"type":"cost-state"}`, `{"type":"tools-used"}`}); ok {
+	f := filepath.Join(t.TempDir(), "s.jsonl")
+	os.WriteFile(f, []byte(`{"type":"cost-state"}`+"\n"+`{"type":"tools-used"}`+"\n"), 0o644)
+	if _, ok := LastMessage(f); ok {
 		t.Error("bookkeeping counted as a message")
+	}
+	// Only the last MessageLines lines are read.
+	msg := `{"type":"user","timestamp":"2026-12-03T00:00:00Z"}` + "\n"
+	os.WriteFile(f, []byte(msg+strings.Repeat(`{"type":"cost-state"}`+"\n", MessageLines)), 0o644)
+	if _, ok := LastMessage(f); ok {
+		t.Error("a message more than MessageLines from the end counted")
+	}
+	os.WriteFile(f, []byte(msg+strings.Repeat(`{"type":"cost-state"}`+"\n", MessageLines-1)), 0o644)
+	if _, ok := LastMessage(f); !ok {
+		t.Error("a message MessageLines from the end didn't count")
+	}
+	// The last message settles it, even when its time can't be read.
+	os.WriteFile(f, []byte(msg+`{"type":"assistant","timestamp":"yesterday"}`+"\n"), 0o644)
+	if _, ok := LastMessage(f); ok {
+		t.Error("a message whose time can't be read counted")
 	}
 }
 
 func TestNews(t *testing.T) {
 	l := fixture(t, "session.jsonl")
 	for _, line := range l[2:] { // a queue record, then an attachment
-		notes, ok := News(line)
-		if !ok || len(notes) != 1 || notes[0] != (Note{"a1b2c3d4e5f6a7b8c", "finished", 1796322950}) {
-			t.Errorf("News(%s) = %#v, %v", line, notes, ok)
+		notes := News(line)
+		if len(notes) != 1 || notes[0] != (Note{"a1b2c3d4e5f6a7b8c", "finished", 1796322950}) {
+			t.Errorf("News(%s) = %#v", line, notes)
 		}
 	}
 	waiting := `{"type":"attachment","timestamp":"2026-12-03T18:35:50.497Z","attachment":{"type":"queued_command","prompt":"<task-notification><task-id>x</task-id><status>completed</status><summary>Agent \"x\" is waiting on its own background work</summary></task-notification>"}}`
-	if notes, _ := News(waiting); len(notes) != 1 || notes[0].State != "waiting" {
+	if notes := News(waiting); len(notes) != 1 || notes[0].State != "waiting" {
 		t.Errorf("waiting = %#v", notes)
 	}
-	if notes, _ := News(l[1]); len(notes) != 0 {
+	if notes := News(l[1]); len(notes) != 0 {
 		t.Errorf("a message without news gave %#v", notes)
+	}
+	if notes := News(strings.Replace(waiting, "2026-12-03T18:35:50.497Z", "soon", 1)); len(notes) != 0 {
+		t.Errorf("news with a time that can't be read gave %#v", notes)
+	}
+}
+
+// A foreground subagent has ended once its meta.json says finished
+// (testdata/agent-a0f0f0f0f0f0f0f0f.meta.json is a real one from an older
+// Claude Code, its text replaced), whatever the news says.
+func TestForegroundEnded(t *testing.T) {
+	dir := t.TempDir()
+	subs := filepath.Join(ProjectDir(dir, "/work/space"), "conv1", "subagents")
+	os.MkdirAll(subs, 0o755)
+	os.MkdirAll(filepath.Join(dir, "sessions"), 0o755)
+	os.WriteFile(filepath.Join(dir, "sessions", strconv.Itoa(os.Getpid())+".json"), []byte(`{"pid":1,"sessionId":"conv1"}`), 0o644)
+	log := filepath.Join(subs, "agent-a0f0f0f0f0f0f0f0f.jsonl")
+	meta := strings.TrimSuffix(log, ".jsonl") + ".meta.json"
+	os.WriteFile(log, nil, 0o644)
+	b, _ := os.ReadFile("testdata/agent-a0f0f0f0f0f0f0f0f.meta.json")
+	os.WriteFile(meta, []byte(strings.Replace(string(b), `,"finished":true`, "", 1)), 0o644)
+
+	tr := NewTracker(dir, lines.NewReader())
+	tr.RefreshLive()
+	if tr.Ended(log) {
+		t.Error("a running foreground subagent has ended")
+	}
+	os.WriteFile(meta, b, 0o644)
+	if !tr.Ended(log) {
+		t.Error("a finished foreground subagent hasn't ended")
+	}
+	if Title(log) != "Trace the request path" {
+		t.Errorf("Title = %q", Title(log))
 	}
 }
 

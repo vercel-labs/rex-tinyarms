@@ -19,15 +19,21 @@ func Key(home, repo string) string {
 	return strings.ReplaceAll(p, "/", "-")
 }
 
-// Slugify makes a workspace name: lower case, and every character that
-// isn't a letter, digit, '.', '_', '/' or '-' becomes '-'.
+// Slugify makes a workspace name: lower case, every run of characters that
+// aren't letters, digits, '.', '_' or '/' becomes one '-', and there's no
+// '-' at either end.
 func Slugify(s string) string {
 	var b strings.Builder
+	dash := false
 	for _, c := range strings.ToLower(s) {
-		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("._/-", c) {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("._/", c) {
+			if dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
 			b.WriteRune(c)
+			dash = false
 		} else {
-			b.WriteByte('-')
+			dash = true
 		}
 	}
 	return b.String()

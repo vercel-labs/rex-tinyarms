@@ -4,6 +4,7 @@ package git
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -12,83 +13,103 @@ import (
 	"github.com/vercel-labs/rex-tinyarms/internal/run"
 )
 
-func in(dir string, a []string) []string { return append([]string{"-C", dir}, a...) }
+func cmd(dir string, a []string) *exec.Cmd {
+	return exec.Command("git", append([]string{"-C", dir}, a...)...)
+}
 
-// Output runs git in dir and returns its stdout, trimmed; stderr is discarded.
-func Output(dir string, a ...string) (string, bool) {
-	out, ok := run.Output("git", in(dir, a)...)
+// output runs git in dir and returns its stdout, trimmed; stderr is discarded.
+func output(dir string, a ...string) (string, bool) {
+	out, ok := run.Output(cmd(dir, a))
 	return run.Trim(out), ok
 }
 
-// OutputShowingErrors is Output with git's errors shown.
-func OutputShowingErrors(dir string, a ...string) (string, bool) {
-	out, ok := run.OutputShowingErrors("git", in(dir, a)...)
+// outputShowingErrors is output with git's errors shown.
+func outputShowingErrors(dir string, a ...string) (string, bool) {
+	c := cmd(dir, a)
+	c.Stderr = os.Stderr
+	out, ok := run.Output(c)
 	return run.Trim(out), ok
 }
 
-// Quiet runs git in dir with all its output discarded.
-func Quiet(dir string, a ...string) bool { return run.Quiet("git", in(dir, a)...) }
-
-// QuietOut runs git in dir with stdout discarded and errors shown.
-func QuietOut(dir string, a ...string) bool { return run.QuietOut("git", in(dir, a)...) }
+func quiet(dir string, a ...string) bool { _, ok := run.Output(cmd(dir, a)); return ok }
 
 // Shown runs git in dir on our stdout and stderr.
-func Shown(dir string, a ...string) bool { return run.Shown("git", in(dir, a)...) }
-
-// ShownNoErr runs git in dir on our stdout, with errors discarded.
-func ShownNoErr(dir string, a ...string) bool { return run.ShownNoErr("git", in(dir, a)...) }
+func Shown(dir string, a ...string) bool { return run.Shown(cmd(dir, a)) }
 
 // RepoOf is the main checkout of the repo containing dir.
 func RepoOf(dir string) (string, bool) {
-	common, ok := Output(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, ok := output(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if !ok {
 		return "", false
 	}
 	return filepath.Dir(common), true
 }
 
+// HasOrigin is true if the repo has a remote named origin.
+func HasOrigin(repo string) bool { return quiet(repo, "remote", "get-url", "origin") }
+
+// OriginURL is origin's URL as configured, before url rewrites.
+func OriginURL(repo string) (string, bool) {
+	return output(repo, "config", "--get", "remote.origin.url")
+}
+
+// ValidBranchName is true if name can be a branch.
+func ValidBranchName(name string) bool {
+	_, ok := run.Output(exec.Command("git", "check-ref-format", "--branch", name))
+	return ok
+}
+
 // HasBranch is true if the repo has the local branch.
 func HasBranch(repo, branch string) bool {
-	return Quiet(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	return quiet(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 }
 
 // OnOrigin is true if origin has the branch.
 func OnOrigin(repo, branch string) bool {
-	return Quiet(repo, "ls-remote", "--exit-code", "--heads", "origin", branch)
+	return quiet(repo, "ls-remote", "--exit-code", "--heads", "origin", branch)
 }
 
 // DefaultBranch is origin's default branch.
 func DefaultBranch(repo string) (string, bool) {
-	ref, ok := Output(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	ref, ok := output(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
 	if ok {
 		return strings.TrimPrefix(ref, "origin/"), true
 	}
-	Quiet(repo, "remote", "set-head", "origin", "--auto")
-	if ref, ok := Output(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); ok {
-		return strings.TrimPrefix(ref, "origin/"), true
+	if quiet(repo, "remote", "set-head", "origin", "--auto") {
+		if ref, ok := output(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); ok {
+			return strings.TrimPrefix(ref, "origin/"), true
+		}
 	}
 	for _, b := range []string{"main", "master"} {
-		if Quiet(repo, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+b) {
+		if quiet(repo, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+b) {
 			return b, true
 		}
 	}
 	return "", false
 }
 
+// FetchBranch fetches one branch from origin, showing git's errors.
+func FetchBranch(repo, branch string) bool {
+	return Shown(repo, "fetch", "--quiet", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
+}
+
 // FetchBase fetches only the base branch. It retries, because another tool
 // fetching the same repo at the same moment makes git fail with "cannot lock
 // ref". On failure it returns git's last error.
 func FetchBase(repo, base string) (string, bool) {
+	const tries = 3
 	var errText string
-	for try := 1; try <= 3; try++ {
-		out, ok := run.Combined("git", "-C", repo, "fetch", "--quiet", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base)
-		if ok {
+	for try := 1; ; try++ {
+		out, err := cmd(repo, []string{"fetch", "--quiet", "origin", "+refs/heads/" + base + ":refs/remotes/origin/" + base}).CombinedOutput()
+		if err == nil {
 			return "", true
 		}
-		errText = strings.TrimRight(out, "\n")
+		errText = strings.TrimRight(string(out), "\n")
+		if try == tries {
+			return errText, false
+		}
 		time.Sleep(time.Duration(try) * time.Second)
 	}
-	return errText, false
 }
 
 // CurrentBranch is the branch a workspace's folder is on now: "" for a
@@ -99,43 +120,169 @@ func CurrentBranch(dir string) string {
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return ""
 	}
-	b, _ := Output(dir, "branch", "--show-current")
+	b, _ := output(dir, "branch", "--show-current")
 	return b
 }
 
-// Saved says whether dir has work that deleting it would lose: "clean",
-// "unsaved", or "unknown" when git fails. Uncommitted changes and unpushed
-// commits count. Commits on a branch with no upstream count against
-// origin/<base>. g is the git to run ($TINYARMS_GIT in tests).
-func Saved(g, dir, base string) string {
-	dirty, ok := run.Output(g, "-C", dir, "status", "--porcelain")
+// Head is the commit a folder is at and the branch it's on ("" when
+// detached), in one call. ok is false for a missing folder, or one with no
+// commit yet.
+func Head(dir string) (commit, branch string, ok bool) {
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return "", "", false
+	}
+	out, ok := output(dir, "rev-parse", "HEAD", "--abbrev-ref", "HEAD")
+	commit, branch, two := strings.Cut(out, "\n")
+	if !ok || !two {
+		return "", "", false
+	}
+	if branch == "HEAD" {
+		branch = ""
+	}
+	return commit, branch, true
+}
+
+// LastCommit is when the folder's last commit was made, in epoch seconds.
+func LastCommit(dir string) (int64, bool) {
+	out, ok := output(dir, "log", "-1", "--format=%ct")
 	if !ok {
-		return "unknown"
+		return 0, false
 	}
-	if run.Trim(dirty) != "" {
-		return "unsaved"
+	t, err := strconv.ParseInt(out, 10, 64)
+	return t, err == nil
+}
+
+// Changed lists the folder's changed and new files (not ignored ones).
+func Changed(dir string) ([]string, bool) {
+	out, ok := run.Output(cmd(dir, []string{"ls-files", "-z", "-m", "-o", "--exclude-standard"}))
+	if !ok {
+		return nil, false
 	}
+	var files []string
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, true
+}
+
+// A State says whether deleting a folder would lose work.
+type State string
+
+const (
+	Clean   State = "clean"
+	Unsaved State = "unsaved"
+	Unknown State = "unknown" // git failed, so it can't tell
+)
+
+// Work is what deleting a folder would lose.
+type Work struct {
+	State    State
+	Changes  []string // uncommitted changes, as git status --porcelain lists them
+	Unpushed int      // commits not on the upstream, or not on origin/<base> if there's none
+	Upstream bool     // the branch has an upstream
+}
+
+// Saved says what deleting dir would lose. Uncommitted changes and unpushed
+// commits count. Commits on a branch with no upstream count against
+// origin/<base>; when that's missing, there's nothing to compare against, so
+// it's Unknown. g is the git to run ($TINYARMS_GIT in tests).
+func Saved(g, dir, base string) Work {
+	unknown := Work{State: Unknown}
+	status, ok := run.Output(exec.Command(g, "-C", dir, "status", "--porcelain"))
+	if !ok {
+		return unknown
+	}
+	var w Work
+	for _, l := range strings.Split(run.Trim(status), "\n") {
+		if l != "" {
+			w.Changes = append(w.Changes, l)
+		}
+	}
+	_, w.Upstream = run.Output(exec.Command(g, "-C", dir, "rev-parse", "--quiet", "--verify", "@{u}"))
 	rng := "origin/" + base + "..HEAD"
-	if run.Quiet(g, "-C", dir, "rev-parse", "--quiet", "--verify", "@{u}") {
+	if w.Upstream {
 		rng = "@{u}..HEAD"
 	}
-	out, ok := run.Output(g, "-C", dir, "rev-list", "--count", rng)
+	out, ok := run.Output(exec.Command(g, "-C", dir, "rev-list", "--count", rng))
 	if !ok {
-		return "unknown"
+		return unknown
 	}
 	n, err := strconv.Atoi(run.Trim(out))
 	if err != nil || n < 0 {
-		return "unknown"
+		return unknown
 	}
-	if n == 0 {
-		return "clean"
+	w.Unpushed = n
+	w.State = Clean
+	if len(w.Changes) > 0 || n > 0 {
+		w.State = Unsaved
 	}
-	return "unsaved"
+	return w
 }
+
+// InProgress is the operation a folder is in the middle of (rebase, merge,
+// cherry-pick, revert), or "". ok is false if git can't tell; its errors are
+// shown.
+func InProgress(dir string) (op string, ok bool) {
+	for _, m := range [][2]string{{"rebase-merge", "rebase"}, {"rebase-apply", "rebase"}, {"MERGE_HEAD", "merge"},
+		{"CHERRY_PICK_HEAD", "cherry-pick"}, {"REVERT_HEAD", "revert"}} {
+		marker, ok := outputShowingErrors(dir, "rev-parse", "--path-format=absolute", "--git-path", m[0])
+		if !ok {
+			return "", false
+		}
+		if _, err := os.Stat(marker); err == nil {
+			return m[1], true
+		}
+	}
+	return "", true
+}
+
+// OnBranch is false for a detached HEAD.
+func OnBranch(dir string) bool { return quiet(dir, "symbolic-ref", "-q", "HEAD") }
+
+// CommitAll commits every change in dir, without hooks, and returns the
+// commit's short id. git's output is shown.
+func CommitAll(dir, message string) (string, bool) {
+	if !Shown(dir, "add", "-A") || !Shown(dir, "commit", "--quiet", "--no-verify", "-m", message) {
+		return "", false
+	}
+	return outputShowingErrors(dir, "rev-parse", "--short", "HEAD")
+}
+
+// HasChanges is true if dir has uncommitted changes. ok is false if git
+// can't tell; its errors are shown.
+func HasChanges(dir string) (changes, ok bool) {
+	out, ok := outputShowingErrors(dir, "status", "--porcelain")
+	return out != "", ok
+}
+
+// RemoveWorktree removes a worktree, unsaved changes and all.
+func RemoveWorktree(repo, dir string) bool { return quiet(repo, "worktree", "remove", "--force", dir) }
+
+// RemoveWorktreeShown is RemoveWorktree with git's output shown.
+func RemoveWorktreeShown(repo, dir string) bool {
+	return Shown(repo, "worktree", "remove", "--force", dir)
+}
+
+// Prune forgets worktrees whose folders are gone.
+func Prune(repo string) bool { return quiet(repo, "worktree", "prune") }
+
+// PruneShown is Prune with git's output shown.
+func PruneShown(repo string) bool { return Shown(repo, "worktree", "prune") }
+
+// MoveWorktree moves a worktree's folder.
+func MoveWorktree(repo, from, to string) bool { return quiet(repo, "worktree", "move", from, to) }
+
+// DeleteBranch deletes a branch New made moments ago.
+func DeleteBranch(repo, branch string) bool { return quiet(repo, "branch", "-D", branch) }
+
+// HasCommit is true if the folder has a commit checked out.
+func HasCommit(dir string) bool { return quiet(dir, "rev-parse", "--quiet", "--verify", "HEAD") }
 
 // Holder is the folder of the worktree that has the branch checked out.
 func Holder(repo, branch string) string {
-	out, _ := Output(repo, "worktree", "list", "--porcelain")
+	out, _ := output(repo, "worktree", "list", "--porcelain")
 	w := ""
 	for _, l := range strings.Split(out, "\n") {
 		if strings.HasPrefix(l, "worktree ") {
@@ -150,7 +297,7 @@ func Holder(repo, branch string) string {
 
 // IsWorktree is true if the repo lists a worktree at dir.
 func IsWorktree(repo, dir string) bool {
-	out, _ := Output(repo, "worktree", "list", "--porcelain")
+	out, _ := output(repo, "worktree", "list", "--porcelain")
 	for _, l := range strings.Split(out, "\n") {
 		if l == "worktree "+dir {
 			return true

@@ -6,7 +6,6 @@ import (
 	"os"
 
 	"github.com/vercel-labs/rex-tinyarms/internal/commands"
-	"github.com/vercel-labs/rex-tinyarms/internal/rex"
 )
 
 const help = `tinyarms: Conductor-style git worktree workspaces for Rex.
@@ -31,68 +30,70 @@ Settings (environment):
 `
 
 func main() {
-	os.Exit(commands.Report(dispatch(os.Args[1:])))
+	os.Exit(dispatch(os.Args[1:]).Report())
 }
 
-func dispatch(args []string) error {
+func dispatch(args []string) commands.Status {
 	cmd := "help"
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]
 	}
-	if err := commands.Init(); err != nil {
-		return err
-	}
+	var background bool
 	switch cmd {
 	case "watch", "events", "reconcile", "snapshot", "refresh", "spare", "start", "revive-prompt", "subagents", "subagent-view":
-		rex.Flags = []string{"--autostart=false"}
+		background = true
+	}
+	app, err := commands.Load(background)
+	if err != nil {
+		return commands.Status{Code: 1, Msg: err.Error()}
 	}
 	switch cmd {
 	case "new", "archive", "restore", "ui", "list", "ls", "forget":
-		commands.Migrate()
+		app.Migrate()
 	}
 	switch cmd {
 	case "new":
-		return commands.New(args)
+		return app.New(args)
 	case "archive":
-		return commands.Archive(args)
+		return app.Archive(args)
 	case "restore":
-		return commands.Restore(args)
+		return app.Restore(args)
 	case "forget":
-		return commands.Forget(args)
+		return app.Forget(args)
 	case "list", "ls":
-		return commands.List()
+		return app.List()
 	case "repo", "repos":
-		return commands.Repo(args)
+		return app.Repo(args)
 	case "refresh":
-		return commands.Refresh()
+		return app.Refresh()
 	case "spare":
-		return commands.Spare(args)
+		return app.Spare(args)
 	case "reconcile":
-		commands.Reconcile()
+		app.Reconcile()
 	case "check-close":
-		return commands.CheckClose(args)
+		return app.CheckClose(args)
 	case "events":
-		return commands.Events()
+		return app.Events()
 	case "watch":
-		return commands.Watch()
+		return app.Watch()
 	case "start":
-		return commands.Start()
+		return app.Start()
 	case "subagents":
-		return commands.Subagents(args)
+		return app.Subagents(args)
 	case "subagent-view":
-		return commands.SubagentView(args)
+		return app.SubagentView(args)
 	case "snapshot":
-		commands.Snapshot()
+		app.Snapshot()
 	case "revive":
-		return commands.Revive(args)
+		return app.Revive(args)
 	case "revive-prompt":
-		return commands.RevivePrompt()
+		return app.RevivePrompt()
 	case "ui":
-		return commands.UI(args)
+		return app.UI(args)
 	case "help", "-h", "--help":
 		fmt.Print(help)
 	default:
-		return &commands.Exit{Code: 1, Msg: fmt.Sprintf("unknown command '%s' (see tinyarms help)", cmd)}
+		return commands.Status{Code: 1, Msg: fmt.Sprintf("unknown command '%s' (see tinyarms help)", cmd)}
 	}
-	return nil
+	return commands.Status{}
 }

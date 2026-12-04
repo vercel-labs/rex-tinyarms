@@ -61,6 +61,9 @@ func TestQuote(t *testing.T) {
 		"plain-id_1.2": "plain-id_1.2",
 		"a\nb":         `a$'\n'b`,
 		`a$b"c*d'e`:    `a\$b\"c\*d\'e`,
+		"~me":          `\~me`,
+		"=cmd":         `\=cmd`,
+		"a~b=c":        "a~b=c",
 	} {
 		if got := Quote(in); got != want {
 			t.Errorf("Quote(%q) = %q, want %q", in, got, want)

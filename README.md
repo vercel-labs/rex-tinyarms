@@ -64,7 +64,7 @@ New Workspace's repo picker lists the repos you added; `tinyarms repo ls` and `t
 
 After you pick a repo, type one of these:
 
-- **A new name.** tinyarms fetches the default branch from origin and creates a branch on its latest commit. A `/` stays in the branch name and becomes `-` in the folder name.
+- **A new name.** tinyarms fetches the default branch from origin and creates a branch on its latest commit. The name is lower-cased, each run of spaces or other characters a branch name can't have becomes one `-`, and a `/` stays in the branch name and becomes `-` in the folder name.
 - **An existing branch.** It opens as is. A branch that only exists on origin is fetched and tracked, so pushes go back to it.
 - **A PR URL** for that repo, as below.
 
@@ -86,7 +86,7 @@ Paste a PR URL into the repo picker (or at the name prompt, for that repo), or p
 
 ### Tabs
 
-- **Labels:** workspace tabs read `⎇ name · PR#123 open`. The PR state is looked up for the branch the folder is on now, so it follows agents that switch branches, and refreshes about once a minute.
+- **Labels:** workspace tabs read `⎇ name · PR#123 open`. The PR state is looked up for the branch the folder is on now, so it follows agents that switch branches. Labels refresh about once a minute; the PR state is looked up again when the folder's branch or latest commit changes, and otherwise every five minutes (a merged PR, only after a change).
 - **Old tabs:** a tab with no activity for 3 days ends in 🕒, after the PR state. Activity is the agent working, finishing a turn or waiting on you (as it reports to Rex), a new message in Claude Code's session transcript, a commit, or a changed file. Set `stale_days` in `settings.lua` to change the 3.
 - **Renaming:** rename a workspace tab in Rex as usual. tinyarms keeps your name as the workspace's display name and adds the ⎇ and PR state around it. Restore and `tinyarms list` use it too.
 - **Tabs stay open:** if the agent exits (Ctrl-C, `/exit`, a crash), the tab drops into a shell in the workspace folder. Only you close it.
@@ -118,9 +118,9 @@ The first agent is the default. With only one agent listed, New skips the questi
 
 ## Agents resume after a restart
 
-Rex brings your sessions, tabs and panes back after a reboot or server restart, in their folders, but every pane comes back as a plain shell. tinyarms remembers which panes were running an agent, and which session each was running. It saves that when the layout changes and once a minute; a pane that doesn't answer keeps what was saved for it before.
+Rex brings your sessions, tabs and panes back after a reboot or server restart, in their folders, but every pane comes back as a plain shell. tinyarms remembers which panes were running an agent, and which session each was running. It saves that a few seconds after the layout changes (once for a burst of changes) and once a minute; a pane that doesn't answer keeps what was saved for it before.
 
-After a restart, a popup lists those panes and asks whether to resume them. It marks itself as waiting for you, so it shows in the Activity sidebar and as a notification, whichever session it opened in. tinyarms types the agent's resume command into a pane, or its continue command when no session id is known, only if the pane is in the same folder as before and sitting at a shell. A session with a known id is resumed in one pane only; panes without one each continue their own folder's latest session. If you answer No, `tinyarms revive` resumes them later. If the server restarts again before you answer, the newer list replaces the older one.
+After a restart, a popup lists those panes and asks whether to resume them. It marks itself as waiting for you, so it shows in the Activity sidebar and as a notification, whichever session it opened in. tinyarms types the agent's resume command into a pane, or its continue command when no session id is known, only if the pane is in the same folder as before and sitting at a shell. A session with a known id is resumed in one pane only; panes without one each continue their own folder's latest session. If you answer No, `tinyarms revive` resumes them later; it also tries again any pane Rex didn't take the resume command for. If the server restarts again before you answer, the newer list replaces the older one.
 
 The list lives in `~/rex-workspaces/.tinyarms/snapshot.json`. Sessions named `tinyarms-test-*` aren't saved.
 

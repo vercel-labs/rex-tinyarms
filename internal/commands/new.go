@@ -2,12 +2,16 @@ package commands
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"syscall"
 
 	"github.com/vercel-labs/rex-tinyarms/internal/agents"
 	"github.com/vercel-labs/rex-tinyarms/internal/epoch"
@@ -18,132 +22,134 @@ import (
 )
 
 // New is `tinyarms new [REPO] [NAME|BRANCH|PR-URL] [--agent NAME] [--prompt TEXT]`.
-func New(args []string) error {
+func (a *App) New(args []string) Status {
 	agentChoice, prompt := "", ""
 	var pos []string
 	for i := 0; i < len(args); i++ {
-		a := args[i]
+		x := args[i]
 		switch {
-		case a == "--agent" || a == "--prompt":
+		case x == "--agent" || x == "--prompt":
 			v := ""
 			if i+1 < len(args) {
 				v = args[i+1]
 			}
 			i++
-			if a == "--agent" {
+			if x == "--agent" {
 				agentChoice = v
 			} else {
 				prompt = v
 			}
-		case strings.HasPrefix(a, "--agent="):
-			agentChoice = strings.TrimPrefix(a, "--agent=")
-		case strings.HasPrefix(a, "--prompt="):
-			prompt = strings.TrimPrefix(a, "--prompt=")
+		case strings.HasPrefix(x, "--agent="):
+			agentChoice = strings.TrimPrefix(x, "--agent=")
+		case strings.HasPrefix(x, "--prompt="):
+			prompt = strings.TrimPrefix(x, "--prompt=")
 		default:
-			pos = append(pos, a)
+			pos = append(pos, x)
 		}
 	}
 	pos = append(pos, "", "")
 	repo, name := pos[0], pos[1]
 	if repos.IsPRURL(repo) {
-		return newFromPR(repo, agentChoice, prompt)
+		return a.newFromPR(repo, agentChoice, prompt)
 	}
-	var err error
+	var st Status
 	switch {
 	case repo == "":
-		if repo, err = pickRepo(); err != nil {
-			return err
+		if repo, st = a.pickRepo(); st.Failed() {
+			return st
 		}
 		if url, ok := strings.CutPrefix(repo, "pr:"); ok {
-			return newFromPR(url, agentChoice, prompt)
+			return a.newFromPR(url, agentChoice, prompt)
 		}
 	case isPath(repo) || isDir(repo):
-		if repo, err = addRepo(repo); err != nil {
-			return err
+		if repo, st = a.addRepo(repo); st.Failed() {
+			return st
 		}
 	default:
-		if repo, err = findRepo(repo); err != nil {
-			return err
+		if repo, st = a.findRepo(repo); st.Failed() {
+			return st
 		}
 	}
 	if name == "" {
 		fmt.Printf("Workspace name, branch or PR URL for %s: ", filepath.Base(repo))
 		var ok bool
-		if name, ok = readLine(); !ok {
-			return failed
+		if name, ok = a.readLine(); !ok {
+			return shown
 		}
 	}
 	if name == "" {
-		return die("a name is required")
+		return refuse("a name is required")
 	}
 	// A PR URL opens that PR's workspace, if it's in the repo picked.
 	if repos.IsPRURL(name) {
 		owner, ghRepo, _ := repos.PRParts(name)
-		if r, _ := repoForGitHub(owner, ghRepo); r != repo {
-			return die("that PR is in github.com/%s/%s, not %s; paste it at the repo picker instead", owner, ghRepo, filepath.Base(repo))
+		if r, _ := a.repoForGitHub(owner, ghRepo); r != repo {
+			return refuse("that PR is in github.com/%s/%s, not %s; paste it at the repo picker instead", owner, ghRepo, filepath.Base(repo))
 		}
-		return newFromPR(name, agentChoice, prompt)
+		return a.newFromPR(name, agentChoice, prompt)
 	}
 	base, ok := git.DefaultBranch(repo)
 	if !ok {
-		return die("can't tell the default branch of %s", filepath.Base(repo))
+		return refuse("can't tell the default branch of %s", filepath.Base(repo))
 	}
 	// An existing branch, here or on origin, is opened as is; anything else
 	// becomes a new branch.
 	if git.HasBranch(repo, name) || git.OnOrigin(repo, name) {
-		return openBranchWorkspace(repo, name, base, agentChoice, "", prompt)
+		return a.openBranchWorkspace(repo, name, base, agentChoice, "", prompt)
 	}
 	name = repos.Slugify(name)
 	if name == "" {
-		return die("a name is required")
+		return refuse("a name is required")
 	}
-	if !run.Quiet("git", "check-ref-format", "--branch", name) {
-		return die("'%s' isn't a valid branch name", name)
+	if !git.ValidBranchName(name) {
+		return refuse("'%s' isn't a valid branch name", name)
 	}
-	return openBranchWorkspace(repo, name, base, agentChoice, "", prompt)
+	return a.openBranchWorkspace(repo, name, base, agentChoice, "", prompt)
 }
 
 // newFromPR opens a workspace on a pull request's branch. Pushing from it
 // updates the PR.
-func newFromPR(url, agentChoice, prompt string) error {
+func (a *App) newFromPR(url, agentChoice, prompt string) Status {
 	url = strings.TrimSuffix(url, "/")
 	owner, ghRepo, number := repos.PRParts(url)
-	repo, ok := repoForGitHub(owner, ghRepo)
+	repo, ok := a.repoForGitHub(owner, ghRepo)
 	if !ok {
-		return die("no repo in the picker has origin github.com/%s/%s; add its folder with: tinyarms repo add PATH", owner, ghRepo)
+		return refuse("no repo in the picker has origin github.com/%s/%s; add its folder with: tinyarms repo add PATH", owner, ghRepo)
 	}
-	out, ok := run.OutputIn(repo, env("TINYARMS_GH", "gh"), "pr", "view", number, "--repo", owner+"/"+ghRepo,
+	cmd := exec.Command(a.gh, "pr", "view", number, "--repo", owner+"/"+ghRepo,
 		"--json", "number,title,state,headRefName,baseRefName,isCrossRepository")
+	cmd.Dir = repo
+	out, ok := run.Output(cmd)
 	var pr struct {
 		Title, HeadRefName, BaseRefName string
-		IsCrossRepository               any
+		IsCrossRepository               *bool
 	}
-	if !ok || json.Unmarshal(out, &pr) != nil {
-		return die("couldn't look up %s with gh", url)
+	if !ok || json.Unmarshal(out, &pr) != nil || pr.HeadRefName == "" || pr.IsCrossRepository == nil {
+		return refuse("couldn't look up %s with gh", url)
 	}
-	if pr.IsCrossRepository != false {
-		return die("PR #%s comes from a fork, which tinyarms doesn't check out; use gh pr checkout %s in a workspace", number, number)
+	if *pr.IsCrossRepository {
+		return refuse("PR #%s comes from a fork, which tinyarms doesn't check out; use gh pr checkout %s in a workspace", number, number)
 	}
 	infof("PR #%s: %s (%s)", number, pr.Title, pr.HeadRefName)
-	return openBranchWorkspace(repo, pr.HeadRefName, pr.BaseRefName, agentChoice, number, prompt)
+	return a.openBranchWorkspace(repo, pr.HeadRefName, pr.BaseRefName, agentChoice, number, prompt)
 }
 
 // pickAgent chooses an agent: by name, or with the picker when there are several.
-func pickAgent(name string) (string, error) {
-	names := agents.Names(loadAgents())
+func (a *App) pickAgent(name string) (string, Status) {
+	names := agents.Names(a.loadAgents())
 	if len(names) == 0 {
-		return "", die("no agents in %s", agentsFile)
+		return "", refuse("no agents in %s", a.agents)
 	}
 	if name != "" {
 		for _, n := range names {
 			if n == name {
-				return name, nil
+				return name, Status{}
 			}
 		}
-		return "", die("no agent named '%s' in %s", name, agentsFile)
+		return "", refuse("no agent named '%s' in %s", name, a.agents)
 	}
 	if len(names) == 1 {
-		return names[0], nil
+		return names[0], Status{}
 	}
 	var in strings.Builder
 	for _, n := range names {
@@ -151,59 +157,58 @@ func pickAgent(name string) (string, error) {
 	}
 	_, chosen, ok := fzfPick("Agent for this workspace: ↑↓ or click, Enter to pick.", in.String())
 	if !ok {
-		return "", die("cancelled")
+		return "", refuse("cancelled")
 	}
 	if chosen == "" {
-		return "", die("no agent chosen")
+		return "", refuse("no agent chosen")
 	}
-	return chosen, nil
+	return chosen, Status{}
 }
 
 // openBranchWorkspace opens a workspace on a branch: one that exists
 // locally or on origin, or a new one made from origin/<base>. A workspace
 // already on the branch is shown, or restored if archived. The workspace is
 // named after the branch. A prompt is the new agent's first message.
-func openBranchWorkspace(repo, branch, base, agentChoice, pr, prompt string) error {
-	for _, f := range allRecords() {
-		r := record(f)
+func (a *App) openBranchWorkspace(repo, branch, base, agentChoice, pr, prompt string) Status {
+	for _, r := range a.workspaces() {
 		if r.Str("repo") != repo || r.Str("branch") != branch {
 			continue
 		}
 		ws := r.Str("name")
 		// Its agent is already running, or resumes its own conversation.
 		if prompt != "" {
-			return die("branch %s already has the workspace '%s', so the prompt wasn't sent", branch, ws)
+			return refuse("branch %s already has the workspace '%s', so the prompt wasn't sent", branch, ws)
 		}
 		if r.Str("status") == "active" {
 			infof("It's already open as '%s'.", ws)
-			selectSession(r.Str("session_id"), r.Str("window_id"), ws)
-			return nil
+			a.selectSession(r.Str("session_id"), r.Str("window_id"), ws)
+			return Status{}
 		}
 		infof("It was a workspace before; restoring '%s'.", ws)
-		return Restore([]string{ws})
+		return a.Restore([]string{id(r)})
 	}
 	if holder := git.Holder(repo, branch); holder != "" {
-		return die("branch %s is checked out at %s", branch, tilde(holder))
+		return refuse("branch %s is checked out at %s", branch, a.tilde(holder))
 	}
 
 	name := repos.Slugify(strings.ReplaceAll(branch, "/", "-"))
-	dir := wsHome + "/" + repoKey(repo) + "/" + name
-	sf := stateFile(repo, name)
+	dir := a.ws + "/" + a.repoKey(repo) + "/" + name
+	sf := a.stateFile(repo, name)
 	if exists(dir) {
-		return die("%s already exists", dir)
+		return refuse("%s already exists", dir)
 	}
 	if exists(sf) {
-		return die("a workspace named '%s' already exists for %s (archived? try 'tinyarms restore %s')", name, filepath.Base(repo), name)
+		return refuse("a workspace named '%s' already exists for %s (archived? try 'tinyarms restore %s')", name, filepath.Base(repo), name)
 	}
 
-	agentName, err := pickAgent(agentChoice)
-	if err != nil {
-		return err
+	agentName, st := a.pickAgent(agentChoice)
+	if st.Failed() {
+		return st
 	}
-	start := agents.Words(agent(agentName).Start)
+	start := agents.Words(a.agent(agentName).Start)
 	if prompt != "" {
 		if len(start) == 0 {
-			return die("%s has no agent to send the prompt to", agentName)
+			return refuse("%s has no agent to send the prompt to", agentName)
 		}
 		start = append(start, prompt) // one argument, never parsed by a shell
 	}
@@ -213,84 +218,104 @@ func openBranchWorkspace(repo, branch, base, agentChoice, pr, prompt string) err
 		how = "on " + branch
 	case git.OnOrigin(repo, branch):
 		info("Fetching " + branch + "…")
-		if !git.Shown(repo, "fetch", "--quiet", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch) {
-			return die("couldn't fetch %s from origin", branch)
+		if !git.FetchBranch(repo, branch) {
+			return refuse("couldn't fetch %s from origin", branch)
 		}
 		how = "on " + branch
 	default:
 		infof("Fetching origin/%s for %s…", base, filepath.Base(repo))
 		if errText, ok := git.FetchBase(repo, base); !ok {
 			warnf("%s", errText)
-			return die("git fetch of origin/%s failed", base)
+			return refuse("git fetch of origin/%s failed", base)
 		}
 		how = "from origin/" + base
 	}
-	os.MkdirAll(filepath.Dir(dir), 0o755)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return failure(err)
+	}
 	madeBranch := !git.HasBranch(repo, branch)
 
 	// If any step below fails or is interrupted, undo what's done so far, so a
 	// retry starts clean instead of tripping over a half-made workspace.
-	var interrupted atomic.Bool
-	restore := onSignals(func() { interrupted.Store(true) })
+	sigs := make(chan os.Signal, 1)
+	a.critical.Store(true)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	interrupted := func() bool { return len(sigs) > 0 }
 	sid, wid, opened := "", "", false
-	err = func() error {
-		var err error
+	st = func() Status {
+		var st Status
 		switch {
 		case !madeBranch:
-			err = placeWorktree(repo, dir, branch, []string{branch}, []string{branch})
+			st = a.placeWorktree(repo, dir, branch, []string{branch}, []string{branch})
 		case strings.HasPrefix(how, "on"):
-			err = placeWorktree(repo, dir, branch, []string{"-c", branch, "--track", "origin/" + branch}, []string{"--track", "-b", branch, "DIR", "origin/" + branch})
+			st = a.placeWorktree(repo, dir, branch, []string{"-c", branch, "--track", "origin/" + branch}, []string{"--track", "-b", branch, "DIR", "origin/" + branch})
 		default:
-			err = placeWorktree(repo, dir, "origin/"+base, []string{"--no-track", "-c", branch, "origin/" + base}, []string{"--no-track", "-b", branch, "DIR", "origin/" + base})
+			st = a.placeWorktree(repo, dir, "origin/"+base, []string{"--no-track", "-c", branch, "origin/" + base}, []string{"--no-track", "-b", branch, "DIR", "origin/" + base})
 		}
-		if err != nil {
-			return err
+		if st.Failed() || interrupted() {
+			return st
 		}
-		if interrupted.Load() {
-			return &Exit{Code: 130}
+		a.startSpare(repo)
+		if sid, wid, opened = a.openWorkspace(repo, name, dir, start); !opened {
+			return refuse("couldn't open a Rex tab")
 		}
-		startSpare(repo)
-		if sid, wid, opened = openWorkspace(repo, name, dir, start); !opened {
-			return die("couldn't open a Rex tab")
-		}
-		if interrupted.Load() {
-			return &Exit{Code: 130}
+		if interrupted() {
+			return Status{}
 		}
 		r := records.New(sf)
-		var prNum any
-		if pr != "" {
-			n, _ := strconv.Atoi(pr)
-			prNum = n
+		r.SetString("name", name)
+		r.SetString("repo", repo)
+		r.SetString("path", dir)
+		r.SetString("branch", branch)
+		r.SetString("base", base)
+		if n, err := strconv.Atoi(pr); err == nil {
+			r.SetInt("pr", n)
+		} else {
+			r.SetNull("pr")
 		}
-		for _, kv := range [][2]any{{"name", name}, {"repo", repo}, {"path", dir}, {"branch", branch}, {"base", base},
-			{"pr", prNum}, {"agent", agentName}, {"session_id", sid}, {"window_id", wid}, {"status", "active"},
-			{"created_at", epoch.Now()}, {"archived_at", nil}} {
-			r.Set(kv[0].(string), kv[1])
+		r.SetString("agent", agentName)
+		r.SetString("session_id", sid)
+		r.SetString("window_id", wid)
+		r.SetString("status", "active")
+		r.SetString("created_at", epoch.Now())
+		r.SetNull("archived_at")
+		if err := r.Write(); err != nil {
+			return failure(err)
 		}
-		return r.Write()
+		return Status{}
 	}()
-	restore()
-	if err != nil {
-		if interrupted.Load() {
-			err = &Exit{Code: 130}
-		}
-		code := Report(err)
+	signal.Stop(sigs)
+	a.critical.Store(false)
+	if interrupted() {
+		st = Status{Code: 130}
+	}
+	if st.Failed() {
+		code := st.Report()
 		if opened {
-			closeWorkspace(sid, wid)
+			a.closeWorkspace(sid, wid)
 		}
-		git.Quiet(repo, "worktree", "remove", "--force", dir)
-		if madeBranch {
-			git.Quiet(repo, "branch", "-D", branch)
+		if err := os.Remove(sf); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			warnf("tinyarms: %v", err)
 		}
-		run.Quiet("git", "-C", repo, "worktree", "prune")
-		warnf("tinyarms: undid the unfinished workspace '%s'", name)
-		return &Exit{Code: code}
+		undone := !exists(dir) || git.RemoveWorktree(repo, dir)
+		if madeBranch && git.HasBranch(repo, branch) && !git.DeleteBranch(repo, branch) {
+			undone = false
+		}
+		if !git.Prune(repo) {
+			undone = false
+		}
+		if undone {
+			warnf("tinyarms: undid the unfinished workspace '%s'", name)
+		} else {
+			warnf("tinyarms: couldn't fully undo the unfinished workspace '%s'; check %s and branch %s", name, a.tilde(dir), branch)
+		}
+		return Status{Code: code}
 	}
 	prNote := ""
 	if pr != "" {
 		prNote = " (PR #" + pr + ")"
 	}
 	info("Created " + name + " " + how + prNote)
-	selectSession(sid, wid, name)
-	return nil
+	a.selectSession(sid, wid, name)
+	return Status{}
 }
