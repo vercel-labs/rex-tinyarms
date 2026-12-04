@@ -604,14 +604,15 @@ func rexCommands() map[string]command {
 			}
 			return is(st == a[2], "first floating layer is %q", st)
 		}},
-		// guard-close BIN: press the guarded close key in a workspace tab's
-		// only pane, with BIN as the tinyarms CLI. It runs rex/tinyarms.lua
-		// in Rex's Lua with stand-ins for the session and the app (see
-		// guard.lua in the script), so no tab is involved. The output, for
-		// out-glob, is "closed", "prompt" or "refused: REASON".
+		// guard-close BIN [K=V]...: press the guarded close key in a workspace
+		// tab's only pane, with BIN as the tinyarms CLI. It runs
+		// rex/tinyarms.lua in Rex's Lua with stand-ins for the session and
+		// the app (see guard.lua in the script, which reads each K=V), so no
+		// tab is involved. The output, for out-glob, is "closed", "prompt" or
+		// "refused: REASON", in quotes.
 		"guard-close": {run: func(w *world, ts *testscript.TestScript, a []string) outcome {
-			if len(a) != 1 {
-				return broke("usage: guard-close BIN")
+			if len(a) < 1 {
+				return broke("usage: guard-close BIN [K=V]...")
 			}
 			plugin, err := filepath.Abs("../rex/tinyarms.lua")
 			if err != nil {
@@ -624,7 +625,7 @@ func rexCommands() map[string]command {
 			if err := os.WriteFile(w.T+"/config/tinyarms/settings.lua", []byte(settings), 0o644); err != nil {
 				return broke("%v", err)
 			}
-			cmd := exec.Command("rex", "--autostart=false", "--timeout", "60s", "do", w.T+"/guard.lua", "plugin="+plugin)
+			cmd := exec.Command("rex", append([]string{"--autostart=false", "--timeout", "60s", "do", w.T + "/guard.lua", "plugin=" + plugin}, a[1:]...)...)
 			cmd.Env = append(procEnv(ts), "XDG_CONFIG_HOME="+w.T+"/config")
 			out, err := cmd.CombinedOutput()
 			w.comb = string(out)

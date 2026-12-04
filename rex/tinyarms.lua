@@ -192,9 +192,13 @@ local function setup(opts)
       args = { action = "string?" },
       run = function(ctx, args)
         local action = args.action or "client.close"
-        local view = rex.session.view{}
+        local view, view_err = rex.session.view{}
+        if not view then
+          error("tinyarms: not closed, Rex couldn't list this session's tabs: " .. view_err
+            .. ". A tab's close button still closes it.", 0)
+        end
         local w, panes, kind
-        if view and ctx.block_id then w, panes, kind = window_of(view, ctx.block_id) end
+        if ctx.block_id then w, panes, kind = window_of(view, ctx.block_id) end
         local closes_tab = action == "client.tab.close" or (kind == "tiled" and panes <= 1)
         if w and closes_tab then
           local r, err = rex.exec({ bin, "check-close", w.window_id }, { timeout = check_seconds, env = env })
