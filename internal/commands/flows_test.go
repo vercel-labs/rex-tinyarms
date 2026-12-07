@@ -116,30 +116,37 @@ func TestReconcileKeepsUnsavedWork(t *testing.T) {
 	}
 }
 
-func TestClosingATabMidOperationKeepsTheFolder(t *testing.T) {
-	s := &standIn{answers: map[string]string{whoami: inst, ls: noSession}}
-	a := testApp(t, s)
-	noteServer(t, a)
-	repo := gitRepo(t)
-	r := workspace(t, a, repo, "picking", "s1", "w1")
-	dir := r.Str("path")
-	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "-b", "picking", dir, "origin/main").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	// Picking a commit the branch has already stops with nothing to commit:
-	// no changes, no unpushed commits.
-	if out, err := exec.Command("git", "-C", dir, "cherry-pick", "HEAD").CombinedOutput(); err == nil {
-		t.Fatalf("the cherry-pick didn't stop:\n%s", out)
-	}
-	if st := a.CheckClose([]string{"w1"}); st.Code != 3 {
-		t.Errorf("check-close mid-cherry-pick exits %d", st.Code)
-	}
-	a.Reconcile()
-	if got := status(t, r); got != "closed" || !isDir(dir) {
-		t.Errorf("mid-cherry-pick: status %s, folder kept %v", got, isDir(dir))
-	}
-	if l := logText(a); !strings.Contains(l, "picking: tab closed; folder kept (in use: idle, saved: unsaved, cherry-pick in progress)") {
-		t.Errorf("log:\n%s", l)
+// A folder with no changes and no unpushed commits is still kept while it
+// holds git state that removing it would lose.
+func TestClosingATabKeepsGitState(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup []string // git arguments, run in the folder
+		log   string
+	}{
+		// Picking a commit the branch has already stops with nothing to commit.
+		"mid-cherry-pick": {[]string{"cherry-pick", "HEAD"}, "cherry-pick in progress"},
+		"detached HEAD":   {[]string{"switch", "-q", "--detach"}, "detached HEAD"},
+	} {
+		s := &standIn{answers: map[string]string{whoami: inst, ls: noSession}}
+		a := testApp(t, s)
+		noteServer(t, a)
+		repo := gitRepo(t)
+		r := workspace(t, a, repo, "w", "s1", "w1")
+		dir := r.Str("path")
+		if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "-b", "w", dir, "origin/main").CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		exec.Command("git", append([]string{"-C", dir}, c.setup...)...).Run()
+		if st := a.CheckClose([]string{"w1"}); st.Code != 3 {
+			t.Errorf("%s: check-close exits %d", name, st.Code)
+		}
+		a.Reconcile()
+		if got := status(t, r); got != "closed" || !isDir(dir) {
+			t.Errorf("%s: status %s, folder kept %v", name, got, isDir(dir))
+		}
+		if l := logText(a); !strings.Contains(l, "w: tab closed; folder kept (in use: idle, saved: unsaved, "+c.log+")") {
+			t.Errorf("%s: log:\n%s", name, l)
+		}
 	}
 }
 

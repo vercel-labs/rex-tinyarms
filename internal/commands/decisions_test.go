@@ -89,22 +89,19 @@ func TestCloseDecision(t *testing.T) {
 }
 
 func TestArchiveRefusal(t *testing.T) {
-	clean := git.Work{State: git.Clean}
 	for _, c := range []struct {
-		onBranch bool
-		work     git.Work
-		want     string
+		work git.Work
+		want string
 	}{
-		{true, clean, ""},
-		{true, git.Work{State: git.Unsaved, Unpushed: 2}, ""}, // asked about, not refused
-		{true, git.Work{State: git.Unsaved, Op: "rebase"}, "a rebase is in progress in 'w'"},
-		{false, clean, "'w' isn't on a branch (detached HEAD)"},
-		{true, git.Work{State: git.Unknown}, "can't tell whether 'w' has unsaved work"},
-		{false, git.Work{State: git.Unknown, Op: "merge"}, "a merge is in progress"},
+		{git.Work{State: git.Clean}, ""},
+		{git.Work{State: git.Unsaved, Unpushed: 2}, ""}, // asked about, not refused
+		{git.Work{State: git.Unsaved, Op: "rebase"}, "a rebase is in progress in 'w'"},
+		{git.Work{State: git.Unsaved, Detached: true}, "'w' isn't on a branch (detached HEAD)"},
+		{git.Work{State: git.Unknown}, "can't tell whether 'w' has unsaved work"},
 	} {
-		got := archiveRefusal("w", c.onBranch, c.work)
+		got := archiveRefusal("w", c.work)
 		if c.want == "" && got != "" || c.want != "" && !strings.HasPrefix(got, c.want) {
-			t.Errorf("archiveRefusal(%v, %+v) = %q, want %q...", c.onBranch, c.work, got, c.want)
+			t.Errorf("archiveRefusal(%+v) = %q, want %q...", c.work, got, c.want)
 		}
 	}
 }
