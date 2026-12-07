@@ -9,12 +9,16 @@ import (
 	"time"
 )
 
-// standIn starts a process whose command line ends in words and returns its
-// pid and a channel that closes when it exits. It waits on a pipe from this
-// test, so it exits with the test.
-func standIn(t *testing.T, words ...string) (int, <-chan struct{}) {
+// standIn writes a zsh script to path, starts it with args, and returns its
+// pid and a channel that closes when it exits. ps reports its command line as
+// "/bin/zsh <path> <args>", the form of a rex-ws job. It waits on a pipe from
+// this test, so it exits with the test.
+func standIn(t *testing.T, path string, args ...string) (int, <-chan struct{}) {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", append([]string{"-c", "read x"}, words...)...)
+	if err := os.WriteFile(path, []byte("#!/bin/zsh\nread x\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(path, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -36,9 +40,9 @@ func TestInstallStopsOnlyItsJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherPID, otherExited := standIn(t, "some", "other", "program")
-	eventsPID, eventsExited := standIn(t, "rex-ws", "events")
-	watchPID, watchExited := standIn(t, "tinyarms", "watch")
+	otherPID, otherExited := standIn(t, filepath.Join(dir, "other-program"))
+	eventsPID, eventsExited := standIn(t, filepath.Join(dir, "rex-ws"), "events")
+	watchPID, watchExited := standIn(t, filepath.Join(dir, "tinyarms"), "watch")
 	files := map[string]string{
 		// A copy of the repo, with stand-ins for tinyarms and rex.
 		"repo/install.sh":        string(script),
