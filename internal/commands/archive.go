@@ -141,7 +141,7 @@ func (a *App) Archive(args []string) Status {
 // CloseGuard is shown instead of closing a tab with unsaved work, an
 // operation in progress or a detached HEAD: Archive's prompt or refusal.
 func (a *App) CloseGuard() Status {
-	fmt.Print("This workspace's tab wasn't closed.\n\n")
+	fmt.Print("This workspace has unsaved work, so its tab wasn't closed.\n\n")
 	return a.Archive(nil)
 }
 

@@ -136,7 +136,10 @@ func TestClosingATabKeepsGitState(t *testing.T) {
 		if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "-b", "w", dir, "origin/main").CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
-		exec.Command("git", append([]string{"-C", dir}, c.setup...)...).Run()
+		// The cherry-pick stops, so git exits non-zero; the switch succeeds.
+		if err := exec.Command("git", append([]string{"-C", dir}, c.setup...)...).Run(); (err != nil) != (name == "mid-cherry-pick") {
+			t.Fatalf("%s: git %v: %v", name, c.setup, err)
+		}
 		if st := a.CheckClose([]string{"w1"}); st.Code != 3 {
 			t.Errorf("%s: check-close exits %d", name, st.Code)
 		}
