@@ -101,12 +101,11 @@ func (t *tabs) state(sid, wid string) string {
 	return "gone"
 }
 
-// dirUse says whether any process on the machine has its working directory
-// in dir: "busy", "idle", or "unknown" if lsof fails.
+// dirUse says whether any of the user's processes has its working directory
+// in dir: "busy", "idle", or "unknown" if lsof fails. lsof lists only the
+// user's processes and exits 0; after any other exit, the list may be
+// missing a process in dir.
 func dirUse(dir string) string {
-	// lsof exits 0 after listing the user's processes; it leaves out other
-	// users' processes without failing. After any other exit, the list may
-	// be missing a process in dir.
 	out, ok := run.Output(exec.Command("lsof", "-a", "-d", "cwd", "-Fn"))
 	if !ok {
 		return "unknown"

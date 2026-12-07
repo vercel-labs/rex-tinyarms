@@ -132,7 +132,7 @@ With `--guard-close`, cmd+w and alt+cmd+w refuse to close a workspace tab that h
 Tabs closed any other way, like the close button or Close Session, are handled afterwards. tinyarms deletes the folder only if all of these hold:
 
 1. Rex reports the tab gone twice, 5 seconds apart.
-2. No process on the machine has its working directory inside the folder.
+2. None of your processes has its working directory inside the folder. Processes of other users, such as one started with `sudo`, don't count.
 3. git shows no uncommitted changes and no unpushed commits.
 
 If any check fails or can't run, the folder is kept and the workspace is marked "closed", ready for Restore. Right after the Rex server restarts, tinyarms waits a round before trusting it. A server still restoring its sessions after that could make a clean, idle folder look closed; then only the folder goes, and Restore brings it back from its branch. Every decision goes to `~/rex-workspaces/.tinyarms/reconcile.log`.
