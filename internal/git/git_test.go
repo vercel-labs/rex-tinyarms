@@ -79,8 +79,14 @@ func TestHeadAndBranch(t *testing.T) {
 		t.Errorf("Head = %q %q %v", commit, branch, ok)
 	}
 	gitIn(t, r, "switch", "-q", "--detach")
-	if _, branch, ok := Head(r); !ok || branch != "" || CurrentBranch(r) != "" || OnBranch(r) {
+	if _, branch, ok := Head(r); !ok || branch != "" || CurrentBranch(r) != "" {
 		t.Errorf("detached: Head branch %q, %v", branch, ok)
+	}
+	if w := Saved("git", r, "main"); w.State != Unsaved || !w.Detached || len(w.Changes) != 0 || w.Unpushed != 0 {
+		t.Errorf("detached, otherwise clean = %+v", w)
+	}
+	if w := Saved("git", r, "nope"); w.State != Unsaved || !w.Detached {
+		t.Errorf("detached, no origin/<base> = %+v", w)
 	}
 	if _, _, ok := Head(filepath.Join(t.TempDir(), "gone")); ok {
 		t.Error("Head of a missing folder")
@@ -89,16 +95,19 @@ func TestHeadAndBranch(t *testing.T) {
 
 func TestInProgress(t *testing.T) {
 	r := repo(t)
-	if op, ok := InProgress(r); !ok || op != "" {
+	if op, ok := InProgress("git", r); !ok || op != "" {
 		t.Errorf("at rest = %q, %v", op, ok)
 	}
 	gitDir := filepath.Join(r, ".git")
 	os.WriteFile(filepath.Join(gitDir, "MERGE_HEAD"), []byte("x\n"), 0o644)
-	if op, ok := InProgress(r); !ok || op != "merge" {
+	if op, ok := InProgress("git", r); !ok || op != "merge" {
 		t.Errorf("merging = %q, %v", op, ok)
 	}
-	if _, ok := InProgress(t.TempDir()); ok {
+	if _, ok := InProgress("git", t.TempDir()); ok {
 		t.Error("a folder outside any repo answered")
+	}
+	if w := Saved("git", r, "main"); w.State != Unsaved || w.Op != "merge" || len(w.Changes) != 0 || w.Unpushed != 0 {
+		t.Errorf("merging, otherwise clean = %+v", w)
 	}
 }
 

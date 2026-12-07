@@ -116,6 +116,43 @@ func TestReconcileKeepsUnsavedWork(t *testing.T) {
 	}
 }
 
+// A folder with no changes and no unpushed commits is still kept while it
+// holds git state that removing it would lose.
+func TestClosingATabKeepsGitState(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup []string // git arguments, run in the folder
+		log   string
+	}{
+		// Picking a commit the branch has already stops with nothing to commit.
+		"mid-cherry-pick": {[]string{"cherry-pick", "HEAD"}, "cherry-pick in progress"},
+		"detached HEAD":   {[]string{"switch", "-q", "--detach"}, "detached HEAD"},
+	} {
+		s := &standIn{answers: map[string]string{whoami: inst, ls: noSession}}
+		a := testApp(t, s)
+		noteServer(t, a)
+		repo := gitRepo(t)
+		r := workspace(t, a, repo, "w", "s1", "w1")
+		dir := r.Str("path")
+		if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "-b", "w", dir, "origin/main").CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		// The cherry-pick stops, so git exits non-zero; the switch succeeds.
+		if err := exec.Command("git", append([]string{"-C", dir}, c.setup...)...).Run(); (err != nil) != (name == "mid-cherry-pick") {
+			t.Fatalf("%s: git %v: %v", name, c.setup, err)
+		}
+		if st := a.CheckClose([]string{"w1"}); st.Code != 3 {
+			t.Errorf("%s: check-close exits %d", name, st.Code)
+		}
+		a.Reconcile()
+		if got := status(t, r); got != "closed" || !isDir(dir) {
+			t.Errorf("%s: status %s, folder kept %v", name, got, isDir(dir))
+		}
+		if l := logText(a); !strings.Contains(l, "w: tab closed; folder kept (in use: idle, saved: unsaved, "+c.log+")") {
+			t.Errorf("%s: log:\n%s", name, l)
+		}
+	}
+}
+
 func TestCloseWorkspace(t *testing.T) {
 	for name, c := range map[string]struct {
 		answers map[string]string

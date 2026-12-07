@@ -205,15 +205,22 @@ func (a *App) tabClosed(r *records.Record) error {
 	if err := recordBranch(r); err != nil {
 		return fmt.Errorf("can't note its branch (%v)", err)
 	}
-	use, saved := "idle", git.Clean
+	use, work := "idle", git.Work{State: git.Clean}
 	hasDir := isDir(dir)
 	if hasDir {
-		use, saved = dirUse(dir), git.Saved(a.git, dir, r.Str("base")).State
+		use, work = dirUse(dir), git.Saved(a.git, dir, r.Str("base"))
 	}
 	now := epoch.Now()
-	if keepFolder(hasDir, use, saved) {
+	if keepFolder(hasDir, use, work.State) {
 		if err := records.Update(r.File, func(r *records.Record) { closedAt(r, "closed", now) }); err != nil {
 			return err
+		}
+		saved := string(work.State)
+		switch {
+		case work.Op != "":
+			saved += ", " + work.Op + " in progress"
+		case work.Detached:
+			saved += ", detached HEAD"
 		}
 		a.logf("%s: tab closed; folder kept (in use: %s, saved: %s)", name, use, saved)
 		info("closed " + name + " (folder kept)")
@@ -240,7 +247,8 @@ func closedAt(r *records.Record, status, at string) {
 	r.SetNull("window_id")
 }
 
-// CheckClose exits 3 if closing this tab would lose unsaved workspace work.
+// CheckClose exits 3 if closing this tab would lose unsaved workspace work,
+// an operation in progress or a detached HEAD.
 func (a *App) CheckClose(args []string) Status {
 	wid := ""
 	if len(args) > 0 {
@@ -250,7 +258,7 @@ func (a *App) CheckClose(args []string) Status {
 		if r.Str("window_id") != wid {
 			continue
 		}
-		// Refuse on any doubt: unsaved work, or git couldn't tell.
+		// Refuse on any doubt.
 		if dir := r.Str("path"); isDir(dir) && git.Saved(a.git, dir, r.Str("base")).State != git.Clean {
 			info(r.Str("name"))
 			return Status{Code: 3}

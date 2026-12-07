@@ -25,13 +25,12 @@ func recordBranch(r *records.Record) error {
 
 // archiveRefusal says why a workspace's folder can't be removed, or "":
 // removing it takes its HEAD along, so commits that aren't on a branch would
-// be lost, and it has to be at rest. op is the operation in progress ("" for
-// none); work is what removing it would lose.
-func archiveRefusal(name, op string, onBranch bool, work git.Work) string {
+// be lost, and it has to be at rest. work is what removing it would lose.
+func archiveRefusal(name string, work git.Work) string {
 	switch {
-	case op != "":
-		return fmt.Sprintf("a %s is in progress in '%s'; finish or abort it first", op, name)
-	case !onBranch:
+	case work.Op != "":
+		return fmt.Sprintf("a %s is in progress in '%s'; finish or abort it first", work.Op, name)
+	case work.Detached:
 		return fmt.Sprintf("'%s' isn't on a branch (detached HEAD), so its commits would be lost; switch to a branch first, e.g. git switch -c NAME", name)
 	case work.State == git.Unknown:
 		return fmt.Sprintf("can't tell whether '%s' has unsaved work, because git failed; nothing was archived", name)
@@ -82,12 +81,8 @@ func (a *App) Archive(args []string) Status {
 	}
 
 	if isDir(dir) {
-		op, ok := git.InProgress(dir)
-		if !ok {
-			return shown
-		}
 		work := git.Saved(a.git, dir, r.Str("base"))
-		if why := archiveRefusal(wsName, op, git.OnBranch(dir), work); why != "" {
+		if why := archiveRefusal(wsName, work); why != "" {
 			return refuse("%s", why)
 		}
 		if work.State == git.Unsaved {
@@ -143,8 +138,8 @@ func (a *App) Archive(args []string) Status {
 	return Status{}
 }
 
-// CloseGuard is shown instead of closing a tab with unsaved work: the
-// Archive prompt.
+// CloseGuard is shown instead of closing a tab with unsaved work, an
+// operation in progress or a detached HEAD: Archive's prompt or refusal.
 func (a *App) CloseGuard() Status {
 	fmt.Print("This workspace has unsaved work, so its tab wasn't closed.\n\n")
 	return a.Archive(nil)

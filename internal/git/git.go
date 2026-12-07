@@ -211,17 +211,35 @@ const (
 // Work is what deleting a folder would lose.
 type Work struct {
 	State    State
+	Op       string   // the operation in progress (rebase, merge, cherry-pick, revert), "" for none
+	Detached bool     // HEAD isn't on a branch
 	Changes  []string // uncommitted changes, as git status --porcelain lists them
 	Unpushed int      // commits not on the upstream, or not on origin/<base> if there's none
 	Upstream bool     // the branch has an upstream
 }
 
-// Saved says what deleting dir would lose. Uncommitted changes and unpushed
-// commits count. Commits on a branch with no upstream count against
-// origin/<base>; when that's missing, there's nothing to compare against, so
-// it's Unknown. g is the git to run ($TINYARMS_GIT in tests).
+// Saved says what deleting dir would lose. An operation in progress and a
+// detached HEAD count, and end the check: the folder holds the only record
+// of either. So do uncommitted changes and unpushed commits. Commits on a
+// branch with no upstream count against origin/<base>; when that's missing,
+// there's nothing to compare against, so it's Unknown. g is the git to run
+// ($TINYARMS_GIT in tests).
 func Saved(g, dir, base string) Work {
 	unknown := Work{State: Unknown}
+	op, ok := InProgress(g, dir)
+	if !ok {
+		return unknown
+	}
+	if op != "" {
+		return Work{State: Unsaved, Op: op}
+	}
+	branch, ok := run.Output(exec.Command(g, "-C", dir, "branch", "--show-current"))
+	if !ok {
+		return unknown
+	}
+	if run.Trim(branch) == "" {
+		return Work{State: Unsaved, Detached: true}
+	}
 	status, ok := run.Output(exec.Command(g, "-C", dir, "status", "--porcelain"))
 	if !ok {
 		return unknown
@@ -254,24 +272,27 @@ func Saved(g, dir, base string) Work {
 }
 
 // InProgress is the operation a folder is in the middle of (rebase, merge,
-// cherry-pick, revert), or "". ok is false if git can't tell; its errors are
-// shown.
-func InProgress(dir string) (op string, ok bool) {
-	for _, m := range [][2]string{{"rebase-merge", "rebase"}, {"rebase-apply", "rebase"}, {"MERGE_HEAD", "merge"},
-		{"CHERRY_PICK_HEAD", "cherry-pick"}, {"REVERT_HEAD", "revert"}} {
-		marker, ok := outputShowingErrors(dir, "rev-parse", "--path-format=absolute", "--git-path", m[0])
-		if !ok {
-			return "", false
-		}
-		if _, err := os.Stat(marker); err == nil {
+// cherry-pick, revert), or "". ok is false if git can't tell. g is the git to
+// run.
+func InProgress(g, dir string) (op string, ok bool) {
+	markers := [][2]string{{"rebase-merge", "rebase"}, {"rebase-apply", "rebase"}, {"MERGE_HEAD", "merge"},
+		{"CHERRY_PICK_HEAD", "cherry-pick"}, {"REVERT_HEAD", "revert"}}
+	args := []string{"-C", dir, "rev-parse", "--path-format=absolute"}
+	for _, m := range markers {
+		args = append(args, "--git-path", m[0])
+	}
+	out, ok := run.Output(exec.Command(g, args...))
+	paths := strings.Split(run.Trim(out), "\n")
+	if !ok || len(paths) != len(markers) {
+		return "", false
+	}
+	for i, m := range markers {
+		if _, err := os.Stat(paths[i]); err == nil {
 			return m[1], true
 		}
 	}
 	return "", true
 }
-
-// OnBranch is false for a detached HEAD.
-func OnBranch(dir string) bool { return quiet(dir, "symbolic-ref", "-q", "HEAD") }
 
 // CommitAll commits every change in dir, without hooks, and returns the
 // commit's short id. git's output is shown.
