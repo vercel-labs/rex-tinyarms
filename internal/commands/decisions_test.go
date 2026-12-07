@@ -76,9 +76,10 @@ func TestDirUse(t *testing.T) {
 		{"p1\nfcwd\nn/elsewhere", "0", "idle"},
 		{"p1\nfcwd\nn" + dir + "/sub", "0", "busy"},
 		{"p1\nfcwd\nn/elsewhere", "1", "unknown"}, // the list may be missing the process in dir
+		{"", "0", "unknown"},                      // lsof couldn't read any process
 	} {
 		bin := t.TempDir()
-		script := "#!/bin/sh\nprintf '%s\\n' '" + c.list + "'\nexit " + c.exit + "\n"
+		script := "#!/bin/sh\nprintf '%s' '" + c.list + "'\nexit " + c.exit + "\n"
 		if err := os.WriteFile(bin+"/lsof", []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
