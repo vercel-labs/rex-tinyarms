@@ -69,7 +69,7 @@ After you pick a repo, type one of these:
 - **An existing branch.** It opens as is. A branch that only exists on origin is fetched and tracked, so pushes go back to it.
 - **A PR URL** for that repo, as below.
 
-Then pick the agent. The workspace is checked out to `~/rex-workspaces/<repo key>/<name>` and opens as a tab in the repo's session, which is named after the repo's folder (or its key, when two repos share a folder name). If a step fails or you press Ctrl-C, New removes the folder, tab and record it made so far and keeps the branch, so you can simply try again: the retry opens that branch. Each repo keeps one ready checkout in `~/rex-workspaces/.spares/`, so New only rewrites the files that changed: about 4 seconds instead of 13 on a 69,000-file repo, at the cost of one extra checkout on disk per repo.
+Then pick the agent. The workspace is checked out to `~/rex-workspaces/<repo key>/<name>` and opens as a tab in the repo's session, which is named after the repo's folder (or its key, when two repos share a folder name). If a step fails or you press Ctrl-C, New removes the folder, tab and record it made so far and keeps the branch, so you can simply try again: the retry opens that branch as it is, without fetching the default branch again. Each repo keeps one ready checkout in `~/rex-workspaces/.spares/`, so New only rewrites the files that changed: about 4 seconds instead of 13 on a 69,000-file repo, at the cost of one extra checkout on disk per repo.
 
 ### Splitting off a task
 
