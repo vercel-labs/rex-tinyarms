@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -60,6 +61,31 @@ func TestKeepFolder(t *testing.T) {
 	} {
 		if got := keepFolder(c.hasDir, c.use, c.saved); got != c.keep {
 			t.Errorf("keepFolder(%v, %s, %s) = %v", c.hasDir, c.use, c.saved, got)
+		}
+	}
+}
+
+// lsof here is a script that prints list and exits with the given code.
+func TestDirUse(t *testing.T) {
+	dir := t.TempDir()
+	for _, c := range []struct {
+		list string
+		exit string
+		want string
+	}{
+		{"p1\nfcwd\nn/elsewhere", "0", "idle"},
+		{"p1\nfcwd\nn" + dir + "/sub", "0", "busy"},
+		{"p1\nfcwd\nn/elsewhere", "1", "unknown"}, // the list may be missing the process in dir
+		{"", "0", "unknown"},                      // lsof couldn't read any process
+	} {
+		bin := t.TempDir()
+		script := "#!/bin/sh\nprintf '%s' '" + c.list + "'\nexit " + c.exit + "\n"
+		if err := os.WriteFile(bin+"/lsof", []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin)
+		if got := dirUse(dir); got != c.want {
+			t.Errorf("lsof printing %q, exit %s: dirUse = %s, want %s", c.list, c.exit, got, c.want)
 		}
 	}
 }
