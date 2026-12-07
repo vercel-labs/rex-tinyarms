@@ -69,7 +69,7 @@ After you pick a repo, type one of these:
 - **An existing branch.** It opens as is. A branch that only exists on origin is fetched and tracked, so pushes go back to it.
 - **A PR URL** for that repo, as below.
 
-Then pick the agent. The workspace is checked out to `~/rex-workspaces/<repo key>/<name>` and opens as a tab in the repo's session, which is named after the repo's folder (or its key, when two repos share a folder name). If a step fails or you press Ctrl-C, New removes what it made so far, so you can simply try again. Each repo keeps one ready checkout in `~/rex-workspaces/.spares/`, so New only rewrites the files that changed: about 4 seconds instead of 13 on a 69,000-file repo, at the cost of one extra checkout on disk per repo.
+Then pick the agent. The workspace is checked out to `~/rex-workspaces/<repo key>/<name>` and opens as a tab in the repo's session, which is named after the repo's folder (or its key, when two repos share a folder name). If a step fails or you press Ctrl-C, New removes the folder, tab and record it made so far and keeps the branch, so you can simply try again: the retry opens that branch as it is, without fetching the default branch again. Each repo keeps one ready checkout in `~/rex-workspaces/.spares/`, so New only rewrites the files that changed: about 4 seconds instead of 13 on a 69,000-file repo, at the cost of one extra checkout on disk per repo.
 
 ### Splitting off a task
 
@@ -93,7 +93,7 @@ Paste a PR URL into the repo picker (or at the name prompt, for that repo), or p
 - **Tabs stay open:** if the agent exits (Ctrl-C, `/exit`, a crash), the tab drops into a shell in the workspace folder. Only you close it.
 - **Go to New Workspace** (ctrl+cmd+g) jumps to the tab last opened by New or Restore. Rex doesn't let tinyarms switch tabs on its own without Remote Control, so this takes one key press.
 - **Agent status** (working, waiting, done) comes from Rex: agents that report it, like Claude Code, show it in their tab, the Activity sidebar and notifications.
-- **Subagents** (off by default; set `subagents = true` in `settings.lua`): while Claude Code or fx runs subagents in a workspace, each subagent gets its own floating pane in the tab, labeled with its task. It starts minimized, so Rex lines it up with the others and nothing covers your work; open the ones you want to watch. A pane shows what the subagent says and every tool it calls, as its transcript is written, and closes when the subagent finishes or is stopped. A subagent waiting on its own background work hasn't finished, so its pane stays. A pane also closes when its subagent has been quiet for an hour. One that writes again, or is resumed after finishing, gets a new pane. A pane you close stays closed. This works for Claude Code and fx, whose subagent transcripts tinyarms reads from `~/.claude/projects` and `~/.fx/sessions/v2` (fx 0.0.18 or later).
+- **Subagents** (off by default; set `subagents = true` in `settings.lua`): while Claude Code or fx runs subagents in a workspace, each subagent gets its own floating pane in the tab, labeled with the first line of its title. It starts minimized, so Rex lines it up with the others and nothing covers your work; open the ones you want to watch. A pane shows what the subagent says and every tool it calls, as its transcript is written, and closes when the subagent finishes or is stopped. Control characters in that text and in the label, such as terminal escape sequences, show as symbols (`␛` for escape), so the terminal doesn't act on them. A subagent waiting on its own background work hasn't finished, so its pane stays. A pane also closes when its subagent has been quiet for an hour. One that writes again, or is resumed after finishing, gets a new pane. A pane you close stays closed. This works for Claude Code and fx, whose subagent transcripts tinyarms reads from `~/.claude/projects` and `~/.fx/sessions/v2` (fx 0.0.18 or later).
 
 ### Archive and Restore
 
@@ -127,12 +127,12 @@ The list lives in `~/rex-workspaces/.tinyarms/snapshot.json`. Sessions named `ti
 
 ## Closing tabs
 
-With `--guard-close`, cmd+w and alt+cmd+w refuse to close a workspace tab that has uncommitted or unpushed work, isn't on a branch (detached HEAD), or is in the middle of a rebase, merge, cherry-pick or revert, and open the Archive prompt instead. This replaces Rex's own bindings for those two keys.
+With `--guard-close`, cmd+w and alt+cmd+w refuse to close a workspace tab that has uncommitted or unpushed work, isn't on a branch (detached HEAD), or is in the middle of a rebase, merge, cherry-pick or revert, and open the Archive prompt instead. If the check itself fails (the `tinyarms` command is missing, fails or takes longer than 10 seconds, or Rex can't list the session's tabs), the keys close no tab, workspace tab or not, and the error says why; a tab's close button still closes it. This replaces Rex's own bindings for those two keys.
 
 Tabs closed any other way, like the close button or Close Session, are handled afterwards. tinyarms deletes the folder only if all of these hold:
 
 1. Rex reports the tab gone twice, 5 seconds apart.
-2. No process on the machine has its working directory inside the folder.
+2. None of your processes has its working directory inside the folder. Processes of other users, such as one started with `sudo`, don't count.
 3. git shows a branch checked out, no uncommitted changes, no unpushed commits, and no rebase, merge, cherry-pick or revert in progress.
 
 If any check fails or can't run, the folder is kept and the workspace is marked "closed", ready for Restore. Right after the Rex server restarts, tinyarms waits a round before trusting it. A server still restoring its sessions after that could make a clean, idle folder look closed; then only the folder goes, and Restore brings it back from its branch. Every decision goes to `~/rex-workspaces/.tinyarms/reconcile.log`.
