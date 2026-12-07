@@ -34,12 +34,12 @@ done
 fail() { print -u2 -- "install.sh: $*"; exit 1 }
 say() { print -- "$*" }
 # Stop the background process whose pid is in file $1, if that pid's command
-# line contains $2: a pid file can outlive its process, and the pid may now
-# belong to another program.
+# line ends with $2, as a job's does: a pid file can outlive its process, and
+# the pid may now belong to another program.
 stop_job() {
   [[ -f $1 ]] || return 0
   local pid=$(<$1)
-  if [[ $(ps -o command= -p "$pid" 2>/dev/null) == *"$2"* ]]; then kill "$pid" 2>/dev/null || true; fi
+  if [[ $(ps -o command= -p "$pid" 2>/dev/null) == *"$2" ]]; then kill "$pid" 2>/dev/null || true; fi
 }
 
 # ---- checks

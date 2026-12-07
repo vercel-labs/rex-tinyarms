@@ -40,7 +40,8 @@ func TestInstallStopsOnlyItsJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherPID, otherExited := standIn(t, filepath.Join(dir, "other-program"))
+	// Another program whose arguments only mention the job.
+	otherPID, otherExited := standIn(t, filepath.Join(dir, "other-program"), "rex-ws watch", "--help")
 	eventsPID, eventsExited := standIn(t, filepath.Join(dir, "rex-ws"), "events")
 	watchPID, watchExited := standIn(t, filepath.Join(dir, "tinyarms"), "watch")
 	files := map[string]string{
