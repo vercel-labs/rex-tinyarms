@@ -60,6 +60,8 @@ jq-edit $SUBS/agent-s3.meta.json '.finished = true' -c
 check 'and closes once it says finished' wait-labels $HS $HW ''
 subagent s4 Lint
 check 'another one opens' wait-labels $HS $HW '◇ Lint'
+subagent s6 'Esc\u001b]0;x\u0007'
+check 'control characters in a title show as characters' wait-labels $HS $HW '◇ Esc␛]0;x␇,◇ Lint'
 kill-bg parent
 check 'panes close when Claude exits' wait-labels $HS $HW ''
 subagent s5 Orphan

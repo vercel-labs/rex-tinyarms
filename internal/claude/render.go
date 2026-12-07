@@ -48,7 +48,7 @@ func Render(line string) []string {
 		for _, p := range parts {
 			switch p.Type {
 			case "text":
-				if s := view.TrimEnd(p.Text); s != "" {
+				if s := view.Said(p.Text); s != "" {
 					out = append(out, s)
 				}
 			case "tool_use":

@@ -201,7 +201,7 @@ func Render(line string) []string {
 	case "user":
 		return []string{view.Task(d.Text)}
 	case "assistant":
-		if s := view.TrimEnd(d.Text); s != "" {
+		if s := view.Said(d.Text); s != "" {
 			return []string{s}
 		}
 	case "tool_running":
