@@ -9,6 +9,7 @@ func TestClean(t *testing.T) {
 	for in, want := range map[string]string{
 		"plain text, ünïcödé ▸ ✓":        "plain text, ünïcödé ▸ ✓",
 		"two\nlines\tand a tab":          "two\nlines\tand a tab",
+		"CRLF\r\nline ends\r\n":          "CRLF\nline ends\n",
 		"\x1b]0;title\x07":               "␛]0;title␇",
 		"\x1b[2J\x1b[31mred":             "␛[2J␛[31mred",
 		"back\rover\x08\x00\x7f":         "back␍over␈␀␡",
@@ -25,6 +26,7 @@ func TestShort(t *testing.T) {
 	for in, want := range map[string]string{
 		"one line":        "one line",
 		"first\nsecond":   "first",
+		"first\r\nsecond": "first",
 		long[:2*110]:      long[:2*110],
 		long + "\nsecond": long[:2*109] + "…",
 	} {

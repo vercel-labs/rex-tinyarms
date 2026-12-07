@@ -3,8 +3,8 @@
 //
 // The text comes from files an agent writes, and can hold anything a model,
 // a tool or a file in the repo put there. Every function here that returns
-// such text passes it through clean, so the only control sequences a pane
-// gets are this package's own colors.
+// such text passes it through clean, so the only control sequences in what
+// this package returns are its own colors.
 package view
 
 import (
@@ -13,9 +13,12 @@ import (
 )
 
 // clean is s with each control character shown as its picture (ESC as ␛),
-// so a terminal prints it and doesn't act on it. Newlines and tabs stay.
-// Text without control characters comes back as it is, without a copy.
-func clean(s string) string { return strings.Map(picture, s) }
+// so a terminal prints it and doesn't act on it. Newlines and tabs stay, and
+// a CRLF line end counts as a newline. Text without control characters comes
+// back as it is, without a copy.
+func clean(s string) string {
+	return strings.Map(picture, strings.ReplaceAll(s, "\r\n", "\n"))
+}
 
 func picture(r rune) rune {
 	switch {
@@ -32,6 +35,7 @@ func picture(r rune) rune {
 // Short is the first line of a value, cut to 110 characters and cleaned.
 func Short(v string) string {
 	s, _, _ := strings.Cut(v, "\n")
+	s = strings.TrimSuffix(s, "\r")
 	if r := []rune(s); len(r) > 110 {
 		s = string(r[:109]) + "…"
 	}
@@ -51,7 +55,7 @@ func first(m map[string]any, keys ...string) string {
 // Tool is a tool call: its name and what it works on, from its input.
 func Tool(name string, in map[string]any) string {
 	what := first(in, "description", "command", "file_path", "path", "pattern", "url", "query", "prompt", "task", "agent")
-	return "\x1b[36m▸ " + clean(name) + "\x1b[0m " + Short(what)
+	return "\x1b[36m▸ " + Short(name) + "\x1b[0m " + Short(what)
 }
 
 // Task is the subagent's task: its first six lines, dimmed, then a blank line.
