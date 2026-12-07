@@ -9,6 +9,7 @@ wait-spare alpha
 stub $T/stub/nonew $T/stub/slownew
 ta TINYARMS_REX=$T/stub/nonew new alpha half
 check 'a failed New undoes itself' out-glob '*undid the unfinished workspace*'
+check 'and says the branch stays' out-glob '*left the branch half in place*'
 check 'no folder left' absent $T/ws/${KP}alpha/half
 check 'the branch stays' git-ok -C $T/src/alpha show-ref --verify --quiet refs/heads/half
 check 'no record left' absent $T/ws/.tinyarms/${KP}alpha--half.json
