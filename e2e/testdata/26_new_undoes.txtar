@@ -1,4 +1,4 @@
-# Section 26 of e2e.zsh: a New that fails or is interrupted undoes itself.
+# Section 26 of e2e.zsh: a New that fails or is interrupted undoes itself and keeps its branch.
 
 mkdir $T/src
 write $T/agents.conf 'Shell | zsh | | '
@@ -9,8 +9,9 @@ wait-spare alpha
 stub $T/stub/nonew $T/stub/slownew
 ta TINYARMS_REX=$T/stub/nonew new alpha half
 check 'a failed New undoes itself' out-glob '*undid the unfinished workspace*'
+check 'and says the branch stays' out-glob '*left the branch half in place*'
 check 'no folder left' absent $T/ws/${KP}alpha/half
-check 'no branch left' ! git-ok -C $T/src/alpha show-ref --verify --quiet refs/heads/half
+check 'the branch stays' git-ok -C $T/src/alpha show-ref --verify --quiet refs/heads/half
 check 'no record left' absent $T/ws/.tinyarms/${KP}alpha--half.json
 ta new alpha half
 check 'so a retry works' out-glob '*Created half*'
@@ -20,7 +21,7 @@ sleep 1
 key ctrl+c
 check 'Ctrl-C during New undoes it' expect 'undid the unfinished workspace'
 check 'no folder left after Ctrl-C' absent $T/ws/${KP}alpha/interrupted
-check 'no branch left after Ctrl-C' ! git-ok -C $T/src/alpha show-ref --verify --quiet refs/heads/interrupted
+check 'the branch stays after Ctrl-C' git-ok -C $T/src/alpha show-ref --verify --quiet refs/heads/interrupted
 
 check 'no agents file starts a real agent' no-real-agent-files
 check 'no real agent runs in a test folder' no-real-agents
